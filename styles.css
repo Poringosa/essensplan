@@ -992,10 +992,19 @@ button {
 }
 
 .pantry-quick-row {
+  container-type: inline-size;
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
-  gap: 0.35rem;
+  gap: 0.28rem;
+}
+
+.pantry-quick-row .btn {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0.18rem clamp(0.24rem, 1.5cqi, 0.48rem);
+  font-size: clamp(0.68rem, 3.1cqi, 0.78rem);
+  white-space: nowrap;
 }
 
 .pantry-card-footer {
@@ -1489,7 +1498,7 @@ button {
     grid-template-columns: 1fr 1fr;
   }
 
-  .editor-ingredient-row .ing-name-wrap {
+  .editor-ingredient-row .ing-input-combo {
     grid-column: 1 / -1;
   }
 
@@ -1515,4 +1524,720 @@ button {
   .modal-dialog {
     max-height: calc(100vh - 1rem);
   }
+}
+
+/* =========================================================================
+   OpenFoodFacts-Suche & Nährwerte (Vorrat + Rezepte)
+   ========================================================================= */
+
+.off-search-panel {
+  padding: 0.75rem 0.85rem;
+  margin-bottom: 1rem;
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-color);
+}
+
+.off-search-row {
+  display: flex;
+  gap: 0.45rem;
+  margin-top: 0.35rem;
+}
+
+.off-search-row .input {
+  flex: 1 1 auto;
+}
+
+.off-search-status {
+  margin-top: 0.45rem;
+  font-size: 0.82rem;
+  color: var(--text-secondary);
+}
+
+.off-search-status.is-success {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.off-search-status.is-error {
+  color: var(--danger);
+  font-weight: 500;
+}
+
+.off-results-list {
+  margin-top: 0.55rem;
+  max-height: 210px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.off-result-item {
+  width: 100%;
+  text-align: left;
+  padding: 0.55rem 0.7rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-color);
+  background: var(--bg-surface);
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.off-result-item:hover {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+
+.off-result-title {
+  font-size: 0.88rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.off-result-sub {
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+  margin-top: 0.1rem;
+}
+
+.off-result-macros {
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  margin-top: 0.18rem;
+}
+
+.pantry-nutr-box,
+.modal-nutr-section {
+  padding: 0.65rem 0.75rem;
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-color);
+}
+
+.pantry-nutr-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--text-secondary);
+  margin-bottom: 0.4rem;
+}
+
+.pantry-nutr-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.nutr-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.82rem;
+  padding: 0.2rem 0.35rem;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+}
+
+.nutr-row.is-editing {
+  flex-wrap: wrap;
+  padding: 0.32rem 0.4rem;
+  border: 1px solid var(--accent-border);
+  background: var(--accent-soft);
+}
+
+.nutr-label {
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+
+.nutr-value-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.nutr-value {
+  font-weight: 700;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.nutr-value.is-missing {
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+.nutr-edit-btn {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 4px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: 0.78rem;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+
+.nutr-edit-btn:hover {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
+.nutr-inline-editor {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+
+.nutr-inline-input {
+  width: 82px;
+  min-height: 28px;
+  padding: 0.18rem 0.45rem;
+  font-size: 0.82rem;
+}
+
+/* Berechnete Nährwerte auf Rezeptkarten & in Vorschauen */
+.recipe-nutr-box {
+  padding: 0.65rem 0.75rem;
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-color);
+}
+
+.recipe-nutr-box.is-empty {
+  padding: 0.5rem 0.75rem;
+}
+
+.recipe-nutr-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.35rem;
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--text-secondary);
+}
+
+.recipe-nutr-note {
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+.recipe-nutr-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
+  gap: 0.35rem;
+  margin-top: 0.45rem;
+}
+
+.recipe-nutr-cell {
+  padding: 0.32rem 0.45rem;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  display: flex;
+  flex-direction: column;
+  gap: 0.08rem;
+}
+
+.recipe-nutr-cell-label {
+  font-size: 0.7rem;
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.recipe-nutr-cell-val {
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.recipe-nutr-coverage {
+  margin-top: 0.4rem;
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
+/* =========================================================================
+   Ausklappbare Nährwerte (Vorrat) & Quellen-Umschalter (Rezept-Editor)
+   ========================================================================= */
+
+.pantry-nutr-box {
+  container-type: inline-size;
+}
+
+.pantry-nutr-toggle {
+  width: 100%;
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.35rem;
+  padding: 0.15rem 0.1rem;
+  border: none;
+  background: transparent;
+  font-size: clamp(0.7rem, 3.3cqi, 0.82rem);
+  font-weight: 700;
+  color: var(--text-secondary);
+  text-align: left;
+  border-radius: var(--radius-sm);
+  white-space: nowrap;
+  transition: color 0.12s ease;
+}
+
+.pantry-nutr-toggle:hover {
+  color: var(--accent);
+}
+
+.pantry-nutr-toggle-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.28rem;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pantry-nutr-toggle .badge {
+  flex-shrink: 0;
+  font-size: clamp(0.66rem, 3cqi, 0.75rem);
+  padding: 0.12rem 0.42rem;
+}
+
+.pantry-nutr-chevron {
+  display: inline-block;
+  flex-shrink: 0;
+  width: 0.8rem;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: 0.85em;
+}
+
+.pantry-nutr-box.is-expanded .pantry-nutr-list {
+  margin-top: 0.45rem;
+}
+
+.ing-input-combo {
+  display: flex;
+  align-items: stretch;
+  gap: 0.35rem;
+  min-width: 0;
+}
+
+.ing-source-btn {
+  width: 38px;
+  min-height: 40px;
+  flex-shrink: 0;
+  padding: 0;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.ing-source-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.ing-source-btn.is-off {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.editor-ingredient-off-hint {
+  grid-column: 1 / -1;
+  font-size: 0.76rem;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  padding: 0.25rem 0.55rem;
+  border-radius: var(--radius-sm);
+}
+
+.ac-status {
+  padding: 0.55rem 0.7rem;
+  font-size: 0.82rem;
+  color: var(--text-secondary);
+}
+
+.ac-status.is-error {
+  color: var(--danger);
+}
+
+.ac-option-off {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.15rem;
+}
+
+.ac-off-main {
+  width: 100%;
+}
+
+.ac-off-sub {
+  font-size: 0.74rem;
+  color: var(--text-secondary);
+}
+
+.ac-off-kcal {
+  font-size: 0.74rem;
+  color: var(--accent);
+  font-weight: 600;
+}
+
+/* Vorratsmenge direkt im Rezept-Editor */
+.editor-ingredient-stock-bar {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem 0.65rem;
+  padding: 0.32rem 0.55rem;
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-color);
+  font-size: 0.78rem;
+  margin-bottom: 0.2rem;
+}
+
+.ing-stock-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.38rem;
+  color: var(--text-secondary);
+  font-weight: 600;
+}
+
+.ing-stock-input {
+  width: 84px;
+  min-height: 28px;
+  padding: 0.16rem 0.45rem;
+  font-size: 0.82rem;
+}
+
+.ing-stock-unit {
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.ing-stock-status {
+  font-size: 0.74rem;
+  color: var(--text-muted);
+}
+
+/* =========================================================================
+   Wochenplan Tageswerte-Zeile & Ziele-/Auswertungs-Reiter
+   ========================================================================= */
+
+.week-nutr-footer-row th,
+.week-nutr-footer-row td {
+  border-top: 2px solid var(--border-strong);
+  background: #faf9f6;
+}
+
+.day-nutr-row-label {
+  vertical-align: top;
+}
+
+.day-nutr-mode-hint {
+  display: block;
+  margin-top: 0.2rem;
+  font-size: 0.68rem;
+  font-weight: 600;
+  color: var(--warn);
+}
+
+.day-nutr-cell {
+  padding: 0.45rem;
+  vertical-align: top;
+}
+
+.day-nutr-cell.is-today {
+  background: #f5fbf7;
+}
+
+.day-nutr-empty {
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  text-align: center;
+  padding: 0.35rem 0;
+}
+
+.day-nutr-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 0.22rem;
+}
+
+.day-nutr-line {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.25rem;
+  font-size: 0.74rem;
+  padding: 0.14rem 0.3rem;
+  border-radius: 4px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  line-height: 1.25;
+}
+
+.day-nutr-line.is-ok {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent-hover);
+}
+
+.day-nutr-line.is-fail {
+  background: var(--danger-soft);
+  border-color: var(--danger-border);
+  color: var(--danger);
+}
+
+.day-nutr-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.18rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.day-nutr-icon {
+  font-weight: 800;
+}
+
+.day-nutr-val {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.day-nutr-pct {
+  font-size: 0.68rem;
+  opacity: 0.85;
+}
+
+.day-nutr-overall {
+  margin-top: 0.15rem;
+  padding: 0.16rem 0.35rem;
+  border-radius: 4px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-align: center;
+}
+
+.day-nutr-overall.is-ok {
+  background: var(--accent);
+  color: #ffffff;
+}
+
+.day-nutr-overall.is-fail {
+  background: var(--danger);
+  color: #ffffff;
+}
+
+.mobile-day-nutrition {
+  padding: 0.65rem 0.85rem 0.75rem;
+  background: #faf9f6;
+  border-top: 1px solid var(--border-color);
+}
+
+.mobile-day-nutrition-title {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--text-secondary);
+  margin-bottom: 0.4rem;
+}
+
+/* Ziele & Auswertung Tab */
+.goals-form-card {
+  margin-bottom: 1.1rem;
+}
+
+.goals-card-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem 1rem;
+}
+
+.goals-inputs-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 0.85rem;
+}
+
+.goal-hint {
+  font-size: 0.74rem;
+  color: var(--text-muted);
+}
+
+.eval-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+  gap: 1rem;
+}
+
+.eval-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.8rem;
+}
+
+.eval-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.eval-card-title {
+  margin: 0;
+  font-size: 1.04rem;
+  font-weight: 700;
+}
+
+.eval-card-subtitle {
+  margin: 0.15rem 0 0;
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+
+.eval-empty {
+  padding: 0.85rem;
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: 0.86rem;
+  text-align: center;
+}
+
+.eval-hero {
+  padding: 0.75rem 0.85rem;
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+}
+
+.eval-hero-numbers {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.45rem;
+}
+
+.eval-abs {
+  font-size: 1.15rem;
+  font-weight: 800;
+  color: var(--text-primary);
+}
+
+.eval-pct {
+  font-size: 1.25rem;
+  font-weight: 800;
+  color: var(--accent);
+}
+
+.eval-progress-track {
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--border-color);
+  overflow: hidden;
+}
+
+.eval-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.2s ease;
+}
+
+.eval-progress-fill.is-ok {
+  background: var(--accent);
+}
+
+.eval-progress-fill.is-warn {
+  background: var(--warn);
+}
+
+.eval-progress-fill.is-fail {
+  background: var(--danger);
+}
+
+.eval-sub-counts {
+  margin-top: 0.4rem;
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+}
+
+.eval-metric-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.eval-metric-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.84rem;
+  padding: 0.28rem 0.45rem;
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+}
+
+.eval-metric-label small {
+  color: var(--text-muted);
+}
+
+.eval-metric-score {
+  font-size: 0.84rem;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.eval-metric-muted {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+/* Gewicht / Volumen pro Stück oder Dose im Vorrat-Dialog */
+.unit-size-box {
+  padding: 0.7rem 0.8rem;
+  margin-bottom: 0.9rem;
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-color);
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.unit-size-note {
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+  font-style: italic;
 }

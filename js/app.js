@@ -9,6 +9,11 @@
 
   let currentState = Domain.createInitialState();
   let ui = null;
+  let pwaStatus = {
+    supported: Boolean(global.navigator && 'serviceWorker' in global.navigator),
+    active: false,
+    note: ''
+  };
 
   function persistAndRender(toastMessage, toastType) {
     ui.render();
@@ -32,12 +37,25 @@
       return Storage.getStatus();
     },
 
+    getPwaStatus: function () {
+      return Object.assign({}, pwaStatus);
+    },
+
     addPantryItem: function (input) {
       const res = Domain.addPantryItem(currentState, input);
       if (!res.ok) return res;
       currentState = res.state;
       if (res.warnings && res.warnings.length > 0) {
         persistAndRender(res.warnings[0], 'warn');
+      } else if (res.reconciliation && res.reconciliation.allocatedBase > Units.EPSILON) {
+        const allocatedText = Units.formatBaseQuantity(
+          res.reconciliation.allocatedBase,
+          Units.getUnitFamily(res.item.einheit)
+        );
+        persistAndRender(
+          '„' + res.item.name + '“ angelegt (' + allocatedText + ' für offene Wochenplan-Fehlmenge verrechnet, Bestand: ' +
+            Units.formatQuantity(res.item.menge, res.item.einheit) + ').'
+        );
       } else {
         persistAndRender('„' + res.item.name + '“ wurde im Vorrat angelegt.');
       }
@@ -48,7 +66,18 @@
       const res = Domain.updatePantryItem(currentState, id, input);
       if (!res.ok) return res;
       currentState = res.state;
-      persistAndRender('„' + res.item.name + '“ aktualisiert.');
+      if (res.reconciliation && res.reconciliation.allocatedBase > Units.EPSILON) {
+        const allocatedText = Units.formatBaseQuantity(
+          res.reconciliation.allocatedBase,
+          Units.getUnitFamily(res.item.einheit)
+        );
+        persistAndRender(
+          '„' + res.item.name + '“ aktualisiert (' + allocatedText + ' für offene Wochenplan-Fehlmenge verrechnet, Bestand: ' +
+            Units.formatQuantity(res.item.menge, res.item.einheit) + ').'
+        );
+      } else {
+        persistAndRender('„' + res.item.name + '“ aktualisiert.');
+      }
       return res;
     },
 
@@ -59,9 +88,35 @@
         return res;
       }
       currentState = res.state;
-      persistAndRender(
-        res.item.name + ': ' + Units.formatQuantity(res.item.menge, res.item.einheit)
-      );
+      if (res.reconciliation && res.reconciliation.allocatedBase > Units.EPSILON) {
+        const allocatedText = Units.formatBaseQuantity(
+          res.reconciliation.allocatedBase,
+          Units.getUnitFamily(res.item.einheit)
+        );
+        persistAndRender(
+          res.item.name + ': ' + Units.formatQuantity(res.item.menge, res.item.einheit) +
+            ' (' + allocatedText + ' mit offener Einkaufsliste verrechnet)'
+        );
+      } else {
+        persistAndRender(
+          res.item.name + ': ' + Units.formatQuantity(res.item.menge, res.item.einheit)
+        );
+      }
+      return res;
+    },
+
+    updatePantryNutritionField: function (id, fieldKey, rawValue) {
+      const res = Domain.updatePantryNutritionField(currentState, id, fieldKey, rawValue);
+      if (!res.ok) {
+        ui.showToast(res.error, 'error');
+        return res;
+      }
+      currentState = res.state;
+      const valText =
+        res.value === null
+          ? 'geleert'
+          : Units.formatNumber(res.value) + ' ' + res.field.unit;
+      persistAndRender(res.item.name + ' · ' + res.field.label + ': ' + valText);
       return res;
     },
 
@@ -80,11 +135,26 @@
       const res = Domain.saveRecipe(currentState, input);
       if (!res.ok) return res;
       currentState = res.state;
-      persistAndRender(
-        res.isNew
-          ? 'Rezept „' + res.recipe.titel + '“ erstellt.'
-          : 'Rezept „' + res.recipe.titel + '“ aktualisiert.'
-      );
+      let msg = res.isNew
+        ? 'Rezept „' + res.recipe.titel + '“ erstellt.'
+        : 'Rezept „' + res.recipe.titel + '“ aktualisiert.';
+      const extras = [];
+      if (res.createdPantryCount > 0) {
+        extras.push(
+          res.createdPantryCount +
+            (res.createdPantryCount === 1 ? ' Zutat im Vorrat gespeichert' : ' Zutaten im Vorrat gespeichert')
+        );
+      }
+      if (res.updatedPantryCount > 0) {
+        extras.push(
+          res.updatedPantryCount +
+            (res.updatedPantryCount === 1 ? ' Vorratsmenge aktualisiert' : ' Vorratsmengen aktualisiert')
+        );
+      }
+      if (extras.length > 0) {
+        msg += ' (' + extras.join(', ') + ')';
+      }
+      persistAndRender(msg);
       return res;
     },
 
@@ -225,8 +295,73 @@
     replaceEntireState: function (newState, toastMsg) {
       currentState = newState;
       persistAndRender(toastMsg || 'Daten wiederhergestellt.', 'success');
+    },
+
+    updateNutritionGoals: function (input) {
+      const res = Domain.updateNutritionGoals(currentState, input);
+      if (!res.ok) return res;
+      currentState = res.state;
+      persistAndRender('Tagesziele gespeichert.');
+      return res;
+    },
+
+    toggleCaloriesOnlyEvaluation: function () {
+      const res = Domain.toggleCaloriesOnlyEvaluation(currentState);
+      if (!res.ok) return res;
+      currentState = res.state;
+      persistAndRender(
+        res.ziele.nurKalorienBewerten
+          ? 'Bewertung umgestellt: Nur Kalorien fließen in die Bewertung ein.'
+          : 'Bewertung umgestellt: Alle gesetzten Nährwertziele fließen in die Bewertung ein.'
+      );
+      return res;
     }
   };
+
+  function registerServiceWorker() {
+    if (!global.navigator || !('serviceWorker' in global.navigator)) {
+      pwaStatus.active = false;
+      pwaStatus.note = 'Browser unterstützt keinen Service Worker';
+      return;
+    }
+
+    const proto = global.location ? global.location.protocol : '';
+    const host = global.location ? global.location.hostname : '';
+    const isSecureContextForSw =
+      proto === 'https:' || host === 'localhost' || host === '127.0.0.1';
+
+    if (!isSecureContextForSw) {
+      pwaStatus.active = false;
+      pwaStatus.note = 'Nur über HTTPS oder localhost aktiv';
+      return;
+    }
+
+    const hadController = Boolean(global.navigator.serviceWorker.controller);
+
+    global.navigator.serviceWorker
+      .register('./service-worker.js')
+      .then(function (registration) {
+        pwaStatus.active = true;
+        pwaStatus.note = 'Offline-Cache aktiv';
+        if (ui && document.getElementById('json-import-file')) {
+          ui.render();
+        }
+
+        registration.addEventListener('updatefound', function () {
+          const installing = registration.installing;
+          if (!installing) return;
+          installing.addEventListener('statechange', function () {
+            if (installing.state === 'installed' && hadController && ui) {
+              ui.showToast('Neue App-Version installiert – beim nächsten Laden aktiv.', 'success');
+            }
+          });
+        });
+      })
+      .catch(function () {
+        pwaStatus.active = false;
+        pwaStatus.note = 'Offline-Cache nicht aktiv';
+      });
+  }
 
   function bootstrap() {
     ui = UIFactory.createUI(controller);
@@ -249,6 +384,7 @@
 
       ui.updateStorageBanner(loadResult.status);
       ui.render();
+      registerServiceWorker();
     });
   }
 

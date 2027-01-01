@@ -89,6 +89,17 @@
     return 'Stück';
   }
 
+  // Nutzeinheit für Rezepte & direkte Wochenplan-Einträge:
+  // kg -> g, l -> ml, alle anderen Einheiten bleiben identisch zur Einkaufseinheit.
+  function getUsageUnit(purchaseUnit) {
+    if (!isValidUnit(purchaseUnit)) {
+      return purchaseUnit;
+    }
+    if (purchaseUnit === 'kg') return 'g';
+    if (purchaseUnit === 'l') return 'ml';
+    return purchaseUnit;
+  }
+
   function formatNumber(value) {
     const num = roundAmount(Number(value) || 0, 3);
     if (Number.isInteger(num)) {
@@ -125,6 +136,12 @@
     return Number.isFinite(parsed) ? parsed : NaN;
   }
 
+  function getShortUnitLabel(unit) {
+    if (unit === 'Stück') return 'Stk';
+    if (unit === 'Dosen') return 'Dos.';
+    return String(unit || '');
+  }
+
   function getQuickStepsForUnit(unit) {
     switch (unit) {
       case 'g':
@@ -158,10 +175,12 @@
     fromBaseUnit: fromBaseUnit,
     convertUnit: convertUnit,
     chooseDisplayUnit: chooseDisplayUnit,
+    getUsageUnit: getUsageUnit,
     formatNumber: formatNumber,
     formatQuantity: formatQuantity,
     formatBaseQuantity: formatBaseQuantity,
     parseQuantityInput: parseQuantityInput,
+    getShortUnitLabel: getShortUnitLabel,
     getQuickStepsForUnit: getQuickStepsForUnit
   });
 })(window);

@@ -5,6 +5,7 @@
   const U = global.App.Units;
   const D = global.App.Dates;
   const Domain = global.App.Domain;
+  const OFF = global.App.OpenFoodFacts;
 
   function escapeHtml(str) {
     return String(str == null ? '' : str)
@@ -47,7 +48,9 @@
       activeWeekKey: D.getCurrentWeekKey(),
       pantrySearch: '',
       pantryStatusFilter: 'all', // 'all' | 'in_stock' | 'empty'
-      pantryFamilyFilter: 'all', // 'all' | 'weight' | 'volume' | 'count'
+      pantryFamilyFilter: 'all', // 'all' | 'weight' | 'volume' | 'count' | 'can'
+      expandedPantryNutritionIds: new Set(),
+      pantryEditingNutrition: null, // { itemId, fieldKey } | null
       recipeSearch: '',
       modal: null,
       importErrors: []
@@ -112,6 +115,8 @@
         if (tab && tab !== uiState.activeTab) {
           uiState.activeTab = tab;
           uiState.importErrors = [];
+          uiState.expandedPantryNutritionIds.clear();
+          uiState.pantryEditingNutrition = null;
           render();
         }
       });
@@ -131,6 +136,8 @@
         renderVorratsView();
       } else if (uiState.activeTab === 'rezepte') {
         renderRezepteView();
+      } else if (uiState.activeTab === 'ziele') {
+        renderZieleView();
       } else if (uiState.activeTab === 'backup') {
         renderBackupView();
       }
@@ -292,6 +299,270 @@
       return { close: closeDropdown };
     }
 
+    function attachRecipeIngredientSearch(inputEl, listEl, options) {
+      const getSource = options.getSource;
+      const onSelectLocal = options.onSelectLocal;
+      const onSelectOff = options.onSelectOff;
+
+      let activeIndex = -1;
+      let currentItems = [];
+      let currentMode = 'local';
+      let offTimer = null;
+      let offAbort = null;
+
+      function cancelPendingOff() {
+        if (offTimer) {
+          clearTimeout(offTimer);
+          offTimer = null;
+        }
+        if (offAbort) {
+          offAbort.abort();
+          offAbort = null;
+        }
+      }
+
+      function closeDropdown() {
+        cancelPendingOff();
+        currentItems = [];
+        activeIndex = -1;
+        listEl.hidden = true;
+        listEl.innerHTML = '';
+        inputEl.setAttribute('aria-expanded', 'false');
+      }
+
+      function renderStatusMessage(text, isError) {
+        currentItems = [];
+        activeIndex = -1;
+        listEl.hidden = false;
+        inputEl.setAttribute('aria-expanded', 'true');
+        listEl.innerHTML =
+          '<div class="ac-status' + (isError ? ' is-error' : '') + '">' +
+            escapeHtml(text) +
+          '</div>';
+      }
+
+      function renderLocalDropdown(items, query) {
+        currentMode = 'local';
+        currentItems = items;
+        if (items.length === 0) {
+          closeDropdown();
+          return;
+        }
+        if (activeIndex >= items.length) activeIndex = 0;
+        listEl.hidden = false;
+        inputEl.setAttribute('aria-expanded', 'true');
+        listEl.innerHTML = items.map(function (v, i) {
+          const isAct = i === activeIndex;
+          const qtyText = U.formatQuantity(v.menge, v.einheit);
+          const isEmpty = v.menge <= U.EPSILON;
+          return (
+            '<div class="ac-option' + (isAct ? ' is-active' : '') + '" role="option" ' +
+              'aria-selected="' + (isAct ? 'true' : 'false') + '" data-ac-idx="' + i + '">' +
+              '<span class="ac-name">' + highlightMatchHtml(v.name, query) + '</span>' +
+              '<span class="ac-meta' + (isEmpty ? ' is-empty' : '') + '">' + escapeHtml(qtyText) + '</span>' +
+            '</div>'
+          );
+        }).join('');
+        if (typeof listEl.scrollIntoView === 'function') {
+          listEl.scrollIntoView({ block: 'nearest' });
+        }
+      }
+
+      function renderOffDropdown(products, query) {
+        currentMode = 'off';
+        currentItems = products;
+        if (products.length === 0) {
+          renderStatusMessage('Keine Produkte bei OpenFoodFacts gefunden.', false);
+          return;
+        }
+        if (activeIndex >= products.length) activeIndex = 0;
+        listEl.hidden = false;
+        inputEl.setAttribute('aria-expanded', 'true');
+        listEl.innerHTML = products.map(function (p, i) {
+          const isAct = i === activeIndex;
+          const n = p.nutrientsPer100 || {};
+          const metaParts = [];
+          if (p.brand) metaParts.push(p.brand);
+          if (p.quantity) metaParts.push(p.quantity);
+          const macroParts = [];
+          if (n.kalorien !== null) macroParts.push(U.formatNumber(n.kalorien) + ' kcal');
+          if (n.protein !== null) macroParts.push('P ' + U.formatNumber(n.protein) + ' g');
+          if (n.kohlenhydrate !== null) macroParts.push('KH ' + U.formatNumber(n.kohlenhydrate) + ' g');
+          if (n.fette !== null) macroParts.push('F ' + U.formatNumber(n.fette) + ' g');
+
+          return (
+            '<div class="ac-option ac-option-off' + (isAct ? ' is-active' : '') + '" role="option" ' +
+              'aria-selected="' + (isAct ? 'true' : 'false') + '" data-ac-idx="' + i + '">' +
+              '<div class="ac-off-main">' +
+                '<div class="ac-name">' + highlightMatchHtml(p.name, query) + '</div>' +
+                (metaParts.length > 0 ? '<div class="ac-off-sub">' + escapeHtml(metaParts.join(' · ')) + '</div>' : '') +
+              '</div>' +
+              '<div class="ac-off-kcal">' +
+                (macroParts.length > 0 ? escapeHtml(macroParts.join(' · ')) : 'keine Nährwerte') +
+              '</div>' +
+            '</div>'
+          );
+        }).join('');
+        if (typeof listEl.scrollIntoView === 'function') {
+          listEl.scrollIntoView({ block: 'nearest' });
+        }
+      }
+
+      function executeOffSearch(query) {
+        cancelPendingOff();
+        const trimmed = String(query || '').trim();
+        if (trimmed.length < 2) {
+          closeDropdown();
+          return;
+        }
+        renderStatusMessage('Suche bei OpenFoodFacts …', false);
+        offAbort = typeof AbortController === 'function' ? new AbortController() : null;
+        OFF.searchProducts(trimmed, offAbort ? offAbort.signal : undefined).then(function (res) {
+          if (res.aborted) return;
+          if (getSource() !== 'off') return;
+          if (!res.ok) {
+            renderStatusMessage(res.error || 'OpenFoodFacts-Suche fehlgeschlagen.', true);
+            return;
+          }
+          const products = res.products || [];
+          activeIndex = products.length > 0 ? 0 : -1;
+          renderOffDropdown(products, trimmed);
+        });
+      }
+
+      function triggerSearch(showWhenEmpty, immediateOff) {
+        const source = getSource();
+        const val = inputEl.value;
+        if (source === 'local') {
+          cancelPendingOff();
+          if (!showWhenEmpty && !val.trim()) {
+            closeDropdown();
+            return;
+          }
+          const items = getPantrySuggestions(val);
+          activeIndex = items.length > 0 ? 0 : -1;
+          renderLocalDropdown(items, val);
+          return;
+        }
+
+        // OpenFoodFacts Modus
+        const trimmed = val.trim();
+        if (trimmed.length < 2) {
+          cancelPendingOff();
+          if (showWhenEmpty) {
+            renderStatusMessage('Mindestens 2 Zeichen oder Barcode für OpenFoodFacts eingeben …', false);
+          } else {
+            closeDropdown();
+          }
+          return;
+        }
+        if (immediateOff) {
+          executeOffSearch(trimmed);
+          return;
+        }
+        cancelPendingOff();
+        renderStatusMessage('Suche bei OpenFoodFacts …', false);
+        offTimer = setTimeout(function () {
+          offTimer = null;
+          executeOffSearch(trimmed);
+        }, 320);
+      }
+
+      function commitSelection(item) {
+        const mode = currentMode;
+        closeDropdown();
+        inputEl.value = item.name;
+        if (mode === 'off') {
+          if (typeof onSelectOff === 'function') onSelectOff(item);
+        } else {
+          if (typeof onSelectLocal === 'function') onSelectLocal(item);
+        }
+      }
+
+      inputEl.setAttribute('autocomplete', 'off');
+      inputEl.setAttribute('role', 'combobox');
+      inputEl.setAttribute('aria-autocomplete', 'list');
+      inputEl.setAttribute('aria-expanded', 'false');
+
+      inputEl.addEventListener('input', function () {
+        triggerSearch(false, false);
+      });
+
+      inputEl.addEventListener('focus', function () {
+        if (inputEl.value.trim()) {
+          triggerSearch(false, false);
+        }
+      });
+
+      inputEl.addEventListener('keydown', function (ev) {
+        if (ev.key === 'ArrowDown') {
+          if (listEl.hidden) {
+            ev.preventDefault();
+            triggerSearch(true, true);
+            return;
+          }
+          if (currentItems.length > 0) {
+            ev.preventDefault();
+            activeIndex = (activeIndex + 1) % currentItems.length;
+            if (currentMode === 'off') {
+              renderOffDropdown(currentItems, inputEl.value);
+            } else {
+              renderLocalDropdown(currentItems, inputEl.value);
+            }
+          }
+          return;
+        }
+        if (ev.key === 'ArrowUp' && !listEl.hidden && currentItems.length > 0) {
+          ev.preventDefault();
+          activeIndex = (activeIndex - 1 + currentItems.length) % currentItems.length;
+          if (currentMode === 'off') {
+            renderOffDropdown(currentItems, inputEl.value);
+          } else {
+            renderLocalDropdown(currentItems, inputEl.value);
+          }
+          return;
+        }
+        if (ev.key === 'Enter') {
+          if (!listEl.hidden && activeIndex >= 0 && currentItems[activeIndex]) {
+            ev.preventDefault();
+            commitSelection(currentItems[activeIndex]);
+            return;
+          }
+          if (getSource() === 'off' && inputEl.value.trim().length >= 2) {
+            ev.preventDefault();
+            triggerSearch(false, true);
+            return;
+          }
+        }
+        if (ev.key === 'Escape' && !listEl.hidden) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          closeDropdown();
+        }
+      });
+
+      inputEl.addEventListener('blur', function () {
+        setTimeout(closeDropdown, 150);
+      });
+
+      listEl.addEventListener('mousedown', function (ev) {
+        const opt = ev.target.closest('[data-ac-idx]');
+        if (!opt) return;
+        ev.preventDefault();
+        const idx = Number(opt.dataset.acIdx);
+        if (currentItems[idx]) {
+          commitSelection(currentItems[idx]);
+        }
+      });
+
+      return {
+        close: closeDropdown,
+        refresh: function () {
+          triggerSearch(false, true);
+        }
+      };
+    }
+
     // =========================================================================
     // TAB 1: Wochenplan + Einkaufsliste (direkt unter dem Wochenplan)
     // =========================================================================
@@ -309,9 +580,10 @@
         );
       }
 
+      const state = controller.getState();
       const isDirectIngredient = assignment.entryType === 'ingredient';
       const ledger = Array.isArray(assignment.ledger) ? assignment.ledger : [];
-      const shortageCount = ledger.filter(function (l) { return l.shortageBase > U.EPSILON; }).length;
+      const shortageCount = Domain.getSlotOpenShortageCount(state, assignment);
       const ingredientCount = Array.isArray(assignment.zutatenSnapshot) ? assignment.zutatenSnapshot.length : ledger.length;
       let metaText = '';
       if (isDirectIngredient) {
@@ -443,6 +715,67 @@
       );
     }
 
+    function renderDayNutritionSummaryHtml(dayEval, isMobile) {
+      if (!dayEval || !dayEval.hasData) {
+        return '<div class="day-nutr-empty">Keine Nährwerte</div>';
+      }
+
+      const defs = [
+        { key: 'kalorien', shortLabel: 'kcal', fullLabel: 'Kalorien', unit: 'kcal' },
+        { key: 'protein', shortLabel: 'P', fullLabel: 'Protein', unit: 'g' },
+        { key: 'kohlenhydrate', shortLabel: 'KH', fullLabel: 'Kohlenhydrate', unit: 'g' },
+        { key: 'fette', shortLabel: 'F', fullLabel: 'Fette', unit: 'g' }
+      ];
+
+      const rowsHtml = defs.map(function (def) {
+        const m = dayEval.metrics[def.key];
+        const statusCls = m.evaluated ? (' is-' + m.status) : ' is-neutral';
+        const iconHtml = m.evaluated
+          ? '<span class="day-nutr-icon" aria-label="' + (m.status === 'ok' ? 'Ziel erreicht' : 'Ziel verfehlt') + '">' +
+              (m.status === 'ok' ? '✓' : '✗') +
+            '</span>'
+          : '';
+        const actualText = U.formatNumber(m.actual);
+        const targetText = m.target !== null ? U.formatNumber(m.target) : null;
+        let valueHtml = '';
+        if (isMobile) {
+          valueHtml = targetText !== null
+            ? '<strong>' + escapeHtml(actualText) + '</strong> / ' + escapeHtml(targetText) + ' ' + escapeHtml(def.unit)
+            : '<strong>' + escapeHtml(actualText) + '</strong> ' + escapeHtml(def.unit);
+        } else {
+          const unitSuffix = def.key === 'kalorien' ? '' : def.unit;
+          valueHtml = targetText !== null
+            ? '<strong>' + escapeHtml(actualText) + '</strong>/' + escapeHtml(targetText) + escapeHtml(unitSuffix)
+            : '<strong>' + escapeHtml(actualText) + '</strong> ' + escapeHtml(def.unit);
+        }
+        const pctHtml =
+          m.target !== null && m.percent !== null && m.evaluated
+            ? '<span class="day-nutr-pct">' + escapeHtml(U.formatNumber(m.percent)) + '%</span>'
+            : '';
+
+        const tooltip =
+          def.fullLabel + ': ' + actualText +
+          (targetText !== null ? ' / ' + targetText : '') + ' ' + def.unit +
+          (m.percent !== null ? ' (' + U.formatNumber(m.percent) + ' %)' : '');
+
+        return (
+          '<div class="day-nutr-line' + statusCls + '" data-day-metric="' + escapeHtml(def.key) + '" data-metric-status="' + escapeHtml(m.status) + '" title="' + escapeHtml(tooltip) + '">' +
+            '<span class="day-nutr-name">' + iconHtml + escapeHtml(isMobile ? def.fullLabel : def.shortLabel) + '</span>' +
+            '<span class="day-nutr-val">' + valueHtml + (pctHtml ? ' ' + pctHtml : '') + '</span>' +
+          '</div>'
+        );
+      }).join('');
+
+      let dayBadgeHtml = '';
+      if (dayEval.dayPassed === true) {
+        dayBadgeHtml = '<div class="day-nutr-overall is-ok">Tagesziel erreicht</div>';
+      } else if (dayEval.dayPassed === false) {
+        dayBadgeHtml = '<div class="day-nutr-overall is-fail">Tagesziel verfehlt</div>';
+      }
+
+      return '<div class="day-nutr-summary">' + rowsHtml + dayBadgeHtml + '</div>';
+    }
+
     function renderWochenplanView() {
       const state = controller.getState();
       const weekKey = uiState.activeWeekKey;
@@ -511,6 +844,28 @@
         );
       }).join('');
 
+      // Desktop Matrix Footer: Tageswerte (Kalorien, Protein, KH, Fett) im Vergleich zu Tageszielen
+      const desktopNutritionCells = C.DAYS.map(function (day) {
+        const dayIso = D.addDaysToIso(weekKey, day.offset);
+        const isToday = dayIso === todayIso;
+        const dayEval = Domain.calculateDayNutrition(state, weekKey, day.key);
+        return (
+          '<td class="day-nutr-cell' + (isToday ? ' is-today' : '') + '" data-day-nutr="' + escapeHtml(day.key) + '">' +
+            renderDayNutritionSummaryHtml(dayEval, false) +
+          '</td>'
+        );
+      }).join('');
+
+      const desktopFooter =
+        '<tfoot><tr class="week-nutr-footer-row">' +
+          '<th scope="row" class="slot-row-label day-nutr-row-label">Tageswerte' +
+            (state.ziele && state.ziele.nurKalorienBewerten
+              ? '<span class="day-nutr-mode-hint">Nur kcal bewertet</span>'
+              : '') +
+          '</th>' +
+          desktopNutritionCells +
+        '</tr></tfoot>';
+
       // Mobile Day Jump Bar & Day Cards
       const mobileJumpPills = C.DAYS.map(function (day) {
         const dayIso = D.addDaysToIso(weekKey, day.offset);
@@ -525,6 +880,7 @@
       const mobileDayCards = C.DAYS.map(function (day) {
         const dayIso = D.addDaysToIso(weekKey, day.offset);
         const isToday = dayIso === todayIso;
+        const dayEval = Domain.calculateDayNutrition(state, weekKey, day.key);
         const slotRows = C.FIXED_SLOTS.map(function (slot) {
           const assignment =
             weekData.slots && weekData.slots[day.key] ? weekData.slots[day.key][slot.key] : null;
@@ -545,6 +901,12 @@
               '<span>' + escapeHtml(D.formatGermanDate(dayIso)) + '</span>' +
             '</div>' +
             '<div class="mobile-slot-list">' + slotRows + '</div>' +
+            '<div class="mobile-day-nutrition">' +
+              '<div class="mobile-day-nutrition-title">Tageswerte' +
+                (state.ziele && state.ziele.nurKalorienBewerten ? ' (nur Kalorien bewertet)' : '') +
+              '</div>' +
+              renderDayNutritionSummaryHtml(dayEval, true) +
+            '</div>' +
           '</article>'
         );
       }).join('');
@@ -585,6 +947,7 @@
           '<table class="week-matrix" aria-label="Wochenplan ' + escapeHtml(weekInfo.label) + '">' +
             '<thead><tr><th scope="col" class="col-slot-header">Slot</th>' + desktopDayHeaders + '</tr></thead>' +
             '<tbody>' + desktopRows + '</tbody>' +
+            desktopFooter +
           '</table>' +
         '</div>' +
         '<div class="week-mobile-stack">' + mobileDayCards + '</div>' +
@@ -653,10 +1016,69 @@
         '<div class="pantry-grid">' +
         items.map(function (item) {
           const isEmpty = item.menge <= U.EPSILON;
-          const steps = U.getQuickStepsForUnit(item.einheit);
+          const purchaseUnit = Domain.getPantryPurchaseUnit(item);
+          const shortPurchaseUnit =
+            typeof U.getShortUnitLabel === 'function'
+              ? U.getShortUnitLabel(purchaseUnit)
+              : (purchaseUnit === 'Stück' ? 'Stk' : purchaseUnit === 'Dosen' ? 'Dos.' : purchaseUnit);
+          const steps = U.getQuickStepsForUnit(purchaseUnit);
           const primaryStep = steps[0];
           const secondStep = steps[1] || steps[0];
           const familyLabel = U.getFamilyLabel(U.getUnitFamily(item.einheit));
+          const nutr = Domain.normalizeNutrition(item.naehrwerte);
+          const basisLabel = Domain.getNutritionBasisLabel(item.einheit, item.einheitsGroesse);
+          const hasNutr = Domain.hasAnyNutrition(nutr);
+          const isNutrExpanded = uiState.expandedPantryNutritionIds.has(item.id);
+
+          const nutritionRowsHtml = C.NUTRITION_FIELDS.map(function (field) {
+            const isEditingField =
+              uiState.pantryEditingNutrition &&
+              uiState.pantryEditingNutrition.itemId === item.id &&
+              uiState.pantryEditingNutrition.fieldKey === field.key;
+            const val = nutr[field.key];
+            const valDisplay =
+              typeof val === 'number' && Number.isFinite(val)
+                ? U.formatNumber(val) + ' ' + field.unit
+                : '—';
+
+            if (isEditingField) {
+              return (
+                '<div class="nutr-row is-editing">' +
+                  '<span class="nutr-label">' + escapeHtml(field.label) + '</span>' +
+                  '<div class="nutr-inline-editor">' +
+                    '<input type="text" inputmode="decimal" class="input nutr-inline-input" ' +
+                      'data-nutr-inline-input="1" ' +
+                      'data-id="' + escapeHtml(item.id) + '" ' +
+                      'data-field="' + escapeHtml(field.key) + '" ' +
+                      'value="' + escapeHtml(val !== null ? String(val) : '') + '" ' +
+                      'placeholder="' + escapeHtml(field.unit) + '" ' +
+                      'aria-label="' + escapeHtml(field.label) + ' in ' + escapeHtml(field.unit) + '">' +
+                    '<button type="button" class="btn btn-primary btn-xs" ' +
+                      'data-action="pantry-nutr-confirm" ' +
+                      'data-id="' + escapeHtml(item.id) + '" ' +
+                      'data-field="' + escapeHtml(field.key) + '">Bestätigen</button>' +
+                    '<button type="button" class="btn btn-xs" ' +
+                      'data-action="pantry-nutr-cancel" aria-label="Abbrechen">×</button>' +
+                  '</div>' +
+                '</div>'
+              );
+            }
+
+            return (
+              '<div class="nutr-row">' +
+                '<span class="nutr-label">' + escapeHtml(field.label) + '</span>' +
+                '<span class="nutr-value-wrap">' +
+                  '<span class="nutr-value' + (val === null ? ' is-missing' : '') + '">' + escapeHtml(valDisplay) + '</span>' +
+                  '<button type="button" class="nutr-edit-btn" ' +
+                    'data-action="pantry-nutr-edit" ' +
+                    'data-id="' + escapeHtml(item.id) + '" ' +
+                    'data-field="' + escapeHtml(field.key) + '" ' +
+                    'title="' + escapeHtml(field.label) + ' bearbeiten" ' +
+                    'aria-label="' + escapeHtml(field.label) + ' für ' + escapeHtml(item.name) + ' bearbeiten">✎</button>' +
+                '</span>' +
+              '</div>'
+            );
+          }).join('');
 
           return (
             '<article class="card pantry-card' + (isEmpty ? ' is-empty' : '') + '">' +
@@ -671,23 +1093,41 @@
               '</div>' +
               '<div class="pantry-quick-row">' +
                 '<button type="button" class="btn btn-xs" ' +
-                  'data-action="pantry-quick-delta" data-id="' + escapeHtml(item.id) + '" data-delta="-' + primaryStep + '"' +
+                  'data-action="pantry-quick-delta" data-id="' + escapeHtml(item.id) + '" data-delta="-' + primaryStep + '" data-unit="' + escapeHtml(purchaseUnit) + '" ' +
+                  'title="−' + escapeHtml(U.formatNumber(primaryStep)) + ' ' + escapeHtml(purchaseUnit) + '"' +
                   (isEmpty ? ' disabled' : '') + '>' +
-                  '−' + escapeHtml(U.formatNumber(primaryStep)) + ' ' + escapeHtml(item.einheit) +
+                  '−' + escapeHtml(U.formatNumber(primaryStep)) + ' ' + escapeHtml(shortPurchaseUnit) +
                 '</button>' +
                 '<button type="button" class="btn btn-soft btn-xs" ' +
-                  'data-action="pantry-quick-delta" data-id="' + escapeHtml(item.id) + '" data-delta="' + primaryStep + '">' +
-                  '+' + escapeHtml(U.formatNumber(primaryStep)) + ' ' + escapeHtml(item.einheit) +
+                  'data-action="pantry-quick-delta" data-id="' + escapeHtml(item.id) + '" data-delta="' + primaryStep + '" data-unit="' + escapeHtml(purchaseUnit) + '" ' +
+                  'title="+' + escapeHtml(U.formatNumber(primaryStep)) + ' ' + escapeHtml(purchaseUnit) + '">' +
+                  '+' + escapeHtml(U.formatNumber(primaryStep)) + ' ' + escapeHtml(shortPurchaseUnit) +
                 '</button>' +
                 (secondStep !== primaryStep
                   ? '<button type="button" class="btn btn-soft btn-xs" ' +
-                      'data-action="pantry-quick-delta" data-id="' + escapeHtml(item.id) + '" data-delta="' + secondStep + '">' +
-                      '+' + escapeHtml(U.formatNumber(secondStep)) + ' ' + escapeHtml(item.einheit) +
+                      'data-action="pantry-quick-delta" data-id="' + escapeHtml(item.id) + '" data-delta="' + secondStep + '" data-unit="' + escapeHtml(purchaseUnit) + '" ' +
+                      'title="+' + escapeHtml(U.formatNumber(secondStep)) + ' ' + escapeHtml(purchaseUnit) + '">' +
+                      '+' + escapeHtml(U.formatNumber(secondStep)) + ' ' + escapeHtml(shortPurchaseUnit) +
                     '</button>'
                   : '') +
-                '<button type="button" class="btn btn-xs" data-action="pantry-open-adjust" data-id="' + escapeHtml(item.id) + '">' +
+                '<button type="button" class="btn btn-xs" data-action="pantry-open-adjust" data-id="' + escapeHtml(item.id) + '" title="Beliebige Menge auffüllen oder abziehen">' +
                   'Auffüllen …' +
                 '</button>' +
+              '</div>' +
+              '<div class="pantry-nutr-box' + (isNutrExpanded ? ' is-expanded' : '') + '">' +
+                '<button type="button" class="pantry-nutr-toggle" ' +
+                  'data-action="pantry-nutr-toggle" ' +
+                  'data-id="' + escapeHtml(item.id) + '" ' +
+                  'aria-expanded="' + (isNutrExpanded ? 'true' : 'false') + '">' +
+                  '<span class="pantry-nutr-toggle-label">' +
+                    '<span class="pantry-nutr-chevron" aria-hidden="true">' + (isNutrExpanded ? '▾' : '▸') + '</span>' +
+                    '<span>Nährwerte (' + escapeHtml(basisLabel) + ')</span>' +
+                  '</span>' +
+                  (nutr.quelle === 'openfoodfacts'
+                    ? '<span class="badge badge-success">OpenFoodFacts</span>'
+                    : (hasNutr ? '<span class="badge badge-neutral">Hinterlegt</span>' : '<span class="badge badge-neutral">Leer</span>')) +
+                '</button>' +
+                '<div class="pantry-nutr-list"' + (isNutrExpanded ? '' : ' hidden') + '>' + nutritionRowsHtml + '</div>' +
               '</div>' +
               '<div class="pantry-card-footer">' +
                 '<button type="button" class="btn btn-sm" data-action="pantry-open-edit" data-id="' + escapeHtml(item.id) + '">Bearbeiten</button>' +
@@ -767,6 +1207,55 @@
         });
     }
 
+    function renderCalculatedNutritionBoxHtml(calc, heading) {
+      if (!calc || !calc.hasData) {
+        return (
+          '<div class="recipe-nutr-box is-empty">' +
+            '<div class="recipe-nutr-header">' +
+              '<span>' + escapeHtml(heading || 'Nährwerte (gesamt)') + '</span>' +
+              '<span class="recipe-nutr-note">Keine Nährwerte bei den Zutaten hinterlegt</span>' +
+            '</div>' +
+          '</div>'
+        );
+      }
+
+      const cellsHtml = C.NUTRITION_FIELDS.map(function (f) {
+        const v = calc.totals[f.key];
+        const text = typeof v === 'number' && Number.isFinite(v)
+          ? U.formatNumber(v) + ' ' + f.unit
+          : '—';
+        return (
+          '<div class="recipe-nutr-cell">' +
+            '<span class="recipe-nutr-cell-label">' + escapeHtml(f.shortLabel) + '</span>' +
+            '<span class="recipe-nutr-cell-val">' + escapeHtml(text) + '</span>' +
+          '</div>'
+        );
+      }).join('');
+
+      const coverageNote =
+        calc.coveredCount < calc.totalCount
+          ? '<div class="recipe-nutr-coverage">Berechnet aus ' +
+              calc.coveredCount +
+              ' von ' +
+              calc.totalCount +
+              ' Zutaten' +
+              (calc.missingIngredients.length > 0
+                ? ' (ohne Nährwerte: ' + escapeHtml(calc.missingIngredients.join(', ')) + ')'
+                : '') +
+            '</div>'
+          : '<div class="recipe-nutr-coverage">Berechnet aus allen ' + calc.totalCount + ' Zutaten</div>';
+
+      return (
+        '<div class="recipe-nutr-box">' +
+          '<div class="recipe-nutr-header">' +
+            '<span>' + escapeHtml(heading || 'Berechnete Nährwerte (gesamt)') + '</span>' +
+          '</div>' +
+          '<div class="recipe-nutr-grid">' + cellsHtml + '</div>' +
+          coverageNote +
+        '</div>'
+      );
+    }
+
     function renderRecipeListHtml(state) {
       const recipes = getFilteredRecipes(state);
       if (state.rezepte.length === 0) {
@@ -798,13 +1287,13 @@
             let isConflict = false;
 
             if (pantryItem) {
-              if (!U.areUnitsCompatible(z.einheit, pantryItem.einheit)) {
+              if (!Domain.isIngredientCompatibleWithPantry(z.einheit, pantryItem)) {
                 isConflict = true;
                 hasConflict = true;
                 statusClass = 'dot-conflict';
                 statusNote = 'Konflikt: Vorrat in ' + pantryItem.einheit;
               } else {
-                const needBase = U.toBaseUnit(z.menge, z.einheit);
+                const needBase = Domain.convertIngredientToPantryBase(z.menge, z.einheit, pantryItem).base;
                 const availBase = U.toBaseUnit(pantryItem.menge, pantryItem.einheit);
                 if (availBase + U.EPSILON >= needBase) {
                   statusClass = 'dot-ok';
@@ -828,6 +1317,8 @@
             );
           }).join('');
 
+          const nutritionCalc = Domain.calculateRecipeNutrition(state, recipe);
+
           return (
             '<article class="card recipe-card">' +
               '<div class="recipe-card-header">' +
@@ -840,6 +1331,7 @@
                 ? '<p class="recipe-desc">' + escapeHtml(recipe.beschreibung) + '</p>'
                 : '') +
               '<ul class="ingredient-list">' + ingredientsHtml + '</ul>' +
+              renderCalculatedNutritionBoxHtml(nutritionCalc, 'Berechnete Nährwerte (gesamt)') +
               '<div class="recipe-card-footer">' +
                 '<button type="button" class="btn btn-soft btn-sm" data-action="recipe-quick-plan" data-id="' + escapeHtml(recipe.id) + '">In Wochenplan</button>' +
                 '<div style="display:flex;gap:0.4rem;">' +
@@ -879,12 +1371,189 @@
     }
 
     // =========================================================================
-    // TAB 4: Backup & Daten (JSON-Export & JSON-Import)
+    // TAB 4: Ziele & Auswertung (Tagesziele + Woche / Monat / Jahr)
+    // =========================================================================
+
+    function renderPeriodEvaluationCardHtml(title, subtitle, evalData) {
+      const metricDefs = [
+        { key: 'kalorien', label: 'Kalorien', unit: 'kcal' },
+        { key: 'protein', label: 'Protein', unit: 'g' },
+        { key: 'kohlenhydrate', label: 'Kohlenhydrate', unit: 'g' },
+        { key: 'fette', label: 'Fette', unit: 'g' }
+      ];
+
+      let heroHtml = '';
+      if (!evalData.hasActiveGoals) {
+        heroHtml =
+          '<div class="eval-empty">Lege oben mindestens ein Tagesziel fest, um die Auswertung zu sehen.</div>';
+      } else if (evalData.trackedDays === 0) {
+        heroHtml =
+          '<div class="eval-empty">In diesem Zeitraum sind noch keine Tage mit Nährwerten eingetragen.</div>';
+      } else {
+        const pct = evalData.percent !== null ? evalData.percent : 0;
+        const barClass = pct >= 75 ? 'is-ok' : (pct >= 50 ? 'is-warn' : 'is-fail');
+        heroHtml =
+          '<div class="eval-hero">' +
+            '<div class="eval-hero-numbers">' +
+              '<span class="eval-abs">' + evalData.passedDays + ' / ' + evalData.trackedDays + ' Tage</span>' +
+              '<span class="eval-pct">' + escapeHtml(U.formatNumber(pct)) + ' %</span>' +
+            '</div>' +
+            '<div class="eval-progress-track" aria-hidden="true">' +
+              '<div class="eval-progress-fill ' + barClass + '" style="width:' + Math.min(100, Math.max(0, pct)) + '%;"></div>' +
+            '</div>' +
+            '<div class="eval-sub-counts">' +
+              evalData.passedDays + ' erfüllt · ' + evalData.failedDays + ' verfehlt' +
+              (evalData.onlyCaloriesMode ? ' · nur Kalorien bewertet' : '') +
+            '</div>' +
+          '</div>';
+      }
+
+      const breakdownHtml = metricDefs.map(function (def) {
+        const m = evalData.perMetric[def.key];
+        let rightHtml = '';
+        if (!m.target) {
+          rightHtml = '<span class="eval-metric-muted">kein Ziel</span>';
+        } else if (!m.evaluated) {
+          rightHtml = '<span class="eval-metric-muted">nicht bewertet</span>';
+        } else if (m.total === 0) {
+          rightHtml = '<span class="eval-metric-muted">0 / 0 (—)</span>';
+        } else {
+          rightHtml =
+            '<span class="eval-metric-score"><strong>' + m.passed + ' / ' + m.total + '</strong> (' +
+              escapeHtml(U.formatNumber(m.percent)) + ' %)</span>';
+        }
+
+        return (
+          '<div class="eval-metric-row">' +
+            '<span class="eval-metric-label">' + escapeHtml(def.label) +
+              (m.target ? ' <small>(' + escapeHtml(U.formatNumber(m.target)) + ' ' + escapeHtml(def.unit) + ')</small>' : '') +
+            '</span>' +
+            rightHtml +
+          '</div>'
+        );
+      }).join('');
+
+      return (
+        '<article class="card card-body eval-card" data-eval-period="' + escapeHtml(evalData.periodType) + '">' +
+          '<div class="eval-card-head">' +
+            '<div>' +
+              '<h3 class="eval-card-title">' + escapeHtml(title) + '</h3>' +
+              '<p class="eval-card-subtitle">' + escapeHtml(subtitle) + '</p>' +
+            '</div>' +
+            (evalData.onlyCaloriesMode
+              ? '<span class="badge badge-warn">Nur Kalorien</span>'
+              : '<span class="badge badge-neutral">Alle Ziele</span>') +
+          '</div>' +
+          heroHtml +
+          '<div class="eval-metric-list">' + breakdownHtml + '</div>' +
+        '</article>'
+      );
+    }
+
+    function renderZieleView() {
+      const state = controller.getState();
+      const goals = Domain.normalizeGoals(state.ziele);
+      const todayIso = D.getTodayIso();
+      const currentWeekKey = D.getWeekKey(todayIso);
+      const currentWeekInfo = D.getIsoWeekInfo(currentWeekKey);
+      const todayDate = D.parseIsoDate(todayIso) || new Date();
+      const monthName = todayDate.toLocaleDateString('de-DE', { month: 'long', year: 'numeric' });
+      const yearLabel = String(todayDate.getFullYear());
+
+      const weekEval = Domain.evaluatePeriodGoals(state, 'week', todayIso);
+      const monthEval = Domain.evaluatePeriodGoals(state, 'month', todayIso);
+      const yearEval = Domain.evaluatePeriodGoals(state, 'year', todayIso);
+
+      mainEl.innerHTML =
+        '<div class="section-header">' +
+          '<div>' +
+            '<h2 class="section-title">Tagesziele &amp; Auswertung</h2>' +
+            '<p class="section-subtitle">Lege deine angestrebten Tageswerte fest und sieh, wie oft du deine Ziele in Woche, Monat und Jahr erreicht hast.</p>' +
+          '</div>' +
+        '</div>' +
+        '<section class="card card-body goals-form-card">' +
+          '<div class="goals-card-top">' +
+            '<div>' +
+              '<h3 style="margin:0 0 0.2rem;">Tagesziele festlegen</h3>' +
+              '<p class="section-subtitle" style="margin:0;">Kalorien: ≤ Ziel = gut, &gt; Ziel = schlecht · Protein: ≥ 75 % (mehr immer ok) · Kohlenhydrate: ≤ 125 % (weniger immer ok) · Fette: ±25 % ok.</p>' +
+            '</div>' +
+            '<button type="button" id="toggle-calories-only-btn" class="btn ' +
+              (goals.nurKalorienBewerten ? 'btn-primary' : 'btn-soft') + '" ' +
+              'data-action="toggle-calories-only" aria-pressed="' + (goals.nurKalorienBewerten ? 'true' : 'false') + '">' +
+              'Nur Kalorien bewerten: ' + (goals.nurKalorienBewerten ? 'AN' : 'AUS') +
+            '</button>' +
+          '</div>' +
+          (goals.nurKalorienBewerten
+            ? '<div class="alert alert-info" style="margin:0.85rem 0 0;">Aktiv: Nur die <strong>Kalorien</strong> fließen in die Bewertung ein. In der Wochenübersicht bleiben Protein, Kohlenhydrate und Fette pro Tag weiterhin sichtbar, aber ohne Bewertung.</div>'
+            : '') +
+          '<form id="goals-form" novalidate style="margin-top:0.95rem;">' +
+            '<div id="goals-form-error" class="alert alert-error" hidden></div>' +
+            '<div class="goals-inputs-grid">' +
+              '<div class="form-group" style="margin-bottom:0;">' +
+                '<label class="form-label" for="goal-kalorien">Kalorien (kcal / Tag)</label>' +
+                '<input type="number" id="goal-kalorien" class="input" min="1" step="any" placeholder="z. B. 2000" value="' +
+                  escapeHtml(goals.kalorien !== null ? String(goals.kalorien) : '') + '">' +
+                '<span class="goal-hint">Weniger oder gleich Ziel = gut</span>' +
+              '</div>' +
+              '<div class="form-group" style="margin-bottom:0;">' +
+                '<label class="form-label" for="goal-protein">Protein (g / Tag)</label>' +
+                '<input type="number" id="goal-protein" class="input" min="1" step="any" placeholder="z. B. 120" value="' +
+                  escapeHtml(goals.protein !== null ? String(goals.protein) : '') + '">' +
+                '<span class="goal-hint">Ab −25 % ok, mehr immer gut</span>' +
+              '</div>' +
+              '<div class="form-group" style="margin-bottom:0;">' +
+                '<label class="form-label" for="goal-kohlenhydrate">Kohlenhydrate (g / Tag)</label>' +
+                '<input type="number" id="goal-kohlenhydrate" class="input" min="1" step="any" placeholder="z. B. 220" value="' +
+                  escapeHtml(goals.kohlenhydrate !== null ? String(goals.kohlenhydrate) : '') + '">' +
+                '<span class="goal-hint">Bis +25 % ok, weniger immer gut</span>' +
+              '</div>' +
+              '<div class="form-group" style="margin-bottom:0;">' +
+                '<label class="form-label" for="goal-fette">Fette (g / Tag)</label>' +
+                '<input type="number" id="goal-fette" class="input" min="1" step="any" placeholder="z. B. 70" value="' +
+                  escapeHtml(goals.fette !== null ? String(goals.fette) : '') + '">' +
+                '<span class="goal-hint">±25 % Abweichung ok</span>' +
+              '</div>' +
+            '</div>' +
+            '<div style="margin-top:0.95rem;display:flex;justify-content:flex-end;">' +
+              '<button type="submit" class="btn btn-primary">Tagesziele speichern</button>' +
+            '</div>' +
+          '</form>' +
+        '</section>' +
+        '<div class="eval-grid">' +
+          renderPeriodEvaluationCardHtml('Diese Woche', currentWeekInfo.label + ' · ' + D.formatWeekRange(currentWeekKey), weekEval) +
+          renderPeriodEvaluationCardHtml('Dieser Monat', monthName, monthEval) +
+          renderPeriodEvaluationCardHtml('Dieses Jahr', 'Kalenderjahr ' + yearLabel, yearEval) +
+        '</div>';
+
+      const form = document.getElementById('goals-form');
+      const errBox = document.getElementById('goals-form-error');
+      if (form) {
+        form.addEventListener('submit', function (ev) {
+          ev.preventDefault();
+          const res = controller.updateNutritionGoals({
+            kalorien: document.getElementById('goal-kalorien').value,
+            protein: document.getElementById('goal-protein').value,
+            kohlenhydrate: document.getElementById('goal-kohlenhydrate').value,
+            fette: document.getElementById('goal-fette').value
+          });
+          if (!res.ok) {
+            errBox.hidden = false;
+            errBox.textContent = res.error;
+            return;
+          }
+          errBox.hidden = true;
+        });
+      }
+    }
+
+    // =========================================================================
+    // TAB 5: Backup & Daten (JSON-Export & JSON-Import)
     // =========================================================================
 
     function renderBackupView() {
       const state = controller.getState();
       const storageStatus = controller.getStorageStatus();
+      const pwaStatus = typeof controller.getPwaStatus === 'function' ? controller.getPwaStatus() : { active: false, note: '' };
       const weekKeys = Object.keys(state.wochenplaene || {});
       const plannedWeeks = weekKeys.filter(function (wk) {
         return Domain.countPlannedSlotsInWeek(state.wochenplaene[wk]) > 0;
@@ -933,6 +1602,11 @@
                 (storageStatus.mode === 'indexeddb'
                   ? '<span class="badge badge-success">IndexedDB aktiv</span>'
                   : '<span class="badge badge-warn">Arbeitsspeicher-Fallback</span>') +
+              '</div>' +
+              '<div><strong>PWA / Offline-Cache:</strong> ' +
+                (pwaStatus.active
+                  ? '<span class="badge badge-success">Aktiv (Offline-bereit)</span>'
+                  : '<span class="badge badge-neutral">' + escapeHtml(pwaStatus.note || 'Wird initialisiert …') + '</span>') +
               '</div>' +
               '<div><strong>Datenbank:</strong> <code>' + escapeHtml(C.DB_NAME) + '</code> (Schema v' + C.SCHEMA_VERSION + ')</div>' +
               '<div><strong>Zuletzt gespeichert:</strong> ' +
@@ -1070,14 +1744,37 @@
     }
 
     // =========================================================================
-    // Modal: Vorrat Anlegen / Bearbeiten
+    // Modal: Vorrat Anlegen / Bearbeiten (inkl. OpenFoodFacts-Suche & Nährwerte)
     // =========================================================================
 
     function openPantryFormModal(existingItem) {
       const isEdit = Boolean(existingItem);
+      const nutritionDraft = Domain.normalizeNutrition(isEdit ? existingItem.naehrwerte : null);
+      let activeModalEditField = null;
+      let selectedOffProduct = null;
+      let offScaleNote = '';
+      let offSearchAbort = null;
+      let offResults = [];
+
+      const initialUnit = isEdit ? existingItem.einheit : 'g';
+      const initialUnitSize = isEdit && Domain.hasValidUnitSize(existingItem)
+        ? existingItem.einheitsGroesse
+        : null;
+      const showInitialUnitSize = Domain.isDiscreteUnit(initialUnit);
+      const initialSizeUnit = initialUnitSize ? initialUnitSize.einheit : 'g';
+
       const bodyHtml =
         '<form id="pantry-form" novalidate>' +
           '<div id="pantry-form-error" class="alert alert-error" hidden></div>' +
+          '<div class="off-search-panel">' +
+            '<label class="form-label" for="off-search-input">Bei OpenFoodFacts suchen (Produktname oder Barcode)</label>' +
+            '<div class="off-search-row">' +
+              '<input type="search" id="off-search-input" class="input" placeholder="z. B. Haferflocken, Milch 3,5% oder Barcode …">' +
+              '<button type="button" id="off-search-btn" class="btn btn-soft">Suchen</button>' +
+            '</div>' +
+            '<div id="off-search-status" class="off-search-status" hidden></div>' +
+            '<div id="off-results-list" class="off-results-list" hidden></div>' +
+          '</div>' +
           '<div class="form-group">' +
             '<label class="form-label" for="pf-name">Name des Nahrungsmittels *</label>' +
             '<input type="text" id="pf-name" class="input" required placeholder="z. B. Mehl, Milch, Eier" value="' +
@@ -1092,9 +1789,33 @@
             '<div class="form-group">' +
               '<label class="form-label" for="pf-einheit">Einheit *</label>' +
               '<select id="pf-einheit" class="select">' +
-                unitOptionsHtml(isEdit ? existingItem.einheit : 'g') +
+                unitOptionsHtml(initialUnit) +
               '</select>' +
             '</div>' +
+          '</div>' +
+          '<div id="pf-unit-size-box" class="unit-size-box"' + (showInitialUnitSize ? '' : ' hidden') + '>' +
+            '<label id="pf-unit-size-label" class="form-label" for="pf-unit-size-val">' +
+              (initialUnit === 'Dosen' ? 'Gewicht / Volumen pro Dose *' : 'Gewicht / Volumen pro Stück') +
+            '</label>' +
+            '<div class="form-row">' +
+              '<input type="number" id="pf-unit-size-val" class="input" min="0.001" step="any" ' +
+                'placeholder="z. B. 200" value="' + escapeHtml(initialUnitSize ? String(initialUnitSize.menge) : '') + '">' +
+              '<select id="pf-unit-size-unit" class="select" aria-label="Einheit pro Stück/Dose (g oder ml)">' +
+                '<option value="g"' + (initialSizeUnit === 'g' ? ' selected' : '') + '>g</option>' +
+                '<option value="ml"' + (initialSizeUnit === 'ml' ? ' selected' : '') + '>ml</option>' +
+              '</select>' +
+            '</div>' +
+            '<div id="pf-unit-size-note" class="unit-size-note"' + (initialUnit === 'Dosen' ? '' : ' hidden') + '>' +
+              '* Abtropfgewicht wenn nötig' +
+            '</div>' +
+          '</div>' +
+          '<div class="modal-nutr-section">' +
+            '<div class="pantry-nutr-header" style="margin-bottom:0.45rem;">' +
+              '<span id="pf-nutr-basis-label">Nährwerte (' + escapeHtml(Domain.getNutritionBasisLabel(initialUnit, initialUnitSize)) + ')</span>' +
+              '<span id="pf-nutr-source-badge"></span>' +
+            '</div>' +
+            '<div id="pf-nutr-note" class="alert alert-info" style="font-size:0.82rem;padding:0.5rem 0.7rem;" hidden></div>' +
+            '<div id="pf-nutr-list" class="pantry-nutr-list"></div>' +
           '</div>' +
         '</form>';
 
@@ -1108,12 +1829,335 @@
 
       const form = document.getElementById('pantry-form');
       const errBox = document.getElementById('pantry-form-error');
+      const nameInput = document.getElementById('pf-name');
+      const unitSelect = document.getElementById('pf-einheit');
+      const unitSizeBox = document.getElementById('pf-unit-size-box');
+      const unitSizeLabel = document.getElementById('pf-unit-size-label');
+      const unitSizeValInput = document.getElementById('pf-unit-size-val');
+      const unitSizeUnitSelect = document.getElementById('pf-unit-size-unit');
+      const unitSizeNote = document.getElementById('pf-unit-size-note');
+      const offInput = document.getElementById('off-search-input');
+      const offBtn = document.getElementById('off-search-btn');
+      const offStatus = document.getElementById('off-search-status');
+      const offListEl = document.getElementById('off-results-list');
+      const nutrBasisEl = document.getElementById('pf-nutr-basis-label');
+      const nutrSourceEl = document.getElementById('pf-nutr-source-badge');
+      const nutrNoteEl = document.getElementById('pf-nutr-note');
+      const nutrListEl = document.getElementById('pf-nutr-list');
+
+      function getCurrentUnitSizeDraft() {
+        if (!Domain.isDiscreteUnit(unitSelect.value)) {
+          return null;
+        }
+        const raw = unitSizeValInput.value.trim();
+        if (!raw) return null;
+        const parsed = U.parseQuantityInput(raw);
+        return {
+          menge: Number.isFinite(parsed) && parsed > 0 ? parsed : raw,
+          einheit: unitSizeUnitSelect.value === 'ml' ? 'ml' : 'g'
+        };
+      }
+
+      function syncUnitSizeVisibility() {
+        const u = unitSelect.value;
+        const isDisc = Domain.isDiscreteUnit(u);
+        unitSizeBox.hidden = !isDisc;
+        if (isDisc) {
+          unitSizeLabel.textContent =
+            u === 'Dosen' ? 'Gewicht / Volumen pro Dose *' : 'Gewicht / Volumen pro Stück';
+          unitSizeNote.hidden = u !== 'Dosen';
+        }
+      }
+
+      function renderModalNutritionList() {
+        const sizeDraft = getCurrentUnitSizeDraft();
+        const validSize =
+          sizeDraft && typeof sizeDraft.menge === 'number' && sizeDraft.menge > 0 ? sizeDraft : null;
+        nutrBasisEl.textContent = 'Nährwerte (' + Domain.getNutritionBasisLabel(unitSelect.value, validSize) + ')';
+        if (nutritionDraft.quelle === 'openfoodfacts') {
+          nutrSourceEl.innerHTML = '<span class="badge badge-success">OpenFoodFacts</span>';
+        } else if (Domain.hasAnyNutrition(nutritionDraft)) {
+          nutrSourceEl.innerHTML = '<span class="badge badge-neutral">Manuell</span>';
+        } else {
+          nutrSourceEl.innerHTML = '<span class="badge badge-neutral">Optional</span>';
+        }
+
+        if (offScaleNote) {
+          nutrNoteEl.hidden = false;
+          nutrNoteEl.textContent = offScaleNote;
+        } else {
+          nutrNoteEl.hidden = true;
+          nutrNoteEl.textContent = '';
+        }
+
+        nutrListEl.innerHTML = C.NUTRITION_FIELDS.map(function (field) {
+          const val = nutritionDraft[field.key];
+          const isEditingThis = activeModalEditField === field.key;
+          if (isEditingThis) {
+            return (
+              '<div class="nutr-row is-editing">' +
+                '<span class="nutr-label">' + escapeHtml(field.label) + '</span>' +
+                '<div class="nutr-inline-editor">' +
+                  '<input type="text" inputmode="decimal" class="input nutr-inline-input" ' +
+                    'id="pf-nutr-edit-input" value="' + escapeHtml(val !== null ? String(val) : '') + '" ' +
+                    'placeholder="' + escapeHtml(field.unit) + '" ' +
+                    'aria-label="' + escapeHtml(field.label) + '">' +
+                  '<button type="button" class="btn btn-primary btn-xs" data-pf-nutr-confirm="' + escapeHtml(field.key) + '">Bestätigen</button>' +
+                  '<button type="button" class="btn btn-xs" data-pf-nutr-cancel="1" aria-label="Abbrechen">×</button>' +
+                '</div>' +
+              '</div>'
+            );
+          }
+
+          const valDisplay =
+            typeof val === 'number' && Number.isFinite(val)
+              ? U.formatNumber(val) + ' ' + field.unit
+              : '—';
+          return (
+            '<div class="nutr-row">' +
+              '<span class="nutr-label">' + escapeHtml(field.label) + '</span>' +
+              '<span class="nutr-value-wrap">' +
+                '<span class="nutr-value' + (val === null ? ' is-missing' : '') + '">' + escapeHtml(valDisplay) + '</span>' +
+                '<button type="button" class="nutr-edit-btn" data-pf-nutr-edit="' + escapeHtml(field.key) + '" ' +
+                  'title="' + escapeHtml(field.label) + ' bearbeiten" ' +
+                  'aria-label="' + escapeHtml(field.label) + ' bearbeiten">✎</button>' +
+              '</span>' +
+            '</div>'
+          );
+        }).join('');
+
+        if (activeModalEditField) {
+          const inp = document.getElementById('pf-nutr-edit-input');
+          if (inp) {
+            inp.focus();
+            inp.select();
+          }
+        }
+      }
+
+      function commitModalNutrientEdit(fieldKey) {
+        const inp = document.getElementById('pf-nutr-edit-input');
+        if (!inp) return;
+        const raw = inp.value.trim();
+        if (raw === '') {
+          nutritionDraft[fieldKey] = null;
+        } else {
+          const num = U.parseQuantityInput(raw);
+          if (!Number.isFinite(num) || num < 0) {
+            errBox.hidden = false;
+            errBox.textContent = 'Bitte gib eine gültige Zahl ≥ 0 ein (oder leer lassen).';
+            return;
+          }
+          nutritionDraft[fieldKey] = U.roundAmount(num, 2);
+          if (!nutritionDraft.quelle) {
+            nutritionDraft.quelle = 'manuell';
+          }
+        }
+        errBox.hidden = true;
+        activeModalEditField = null;
+        renderModalNutritionList();
+      }
+
+      nutrListEl.addEventListener('click', function (ev) {
+        const editBtn = ev.target.closest('[data-pf-nutr-edit]');
+        if (editBtn) {
+          activeModalEditField = editBtn.dataset.pfNutrEdit;
+          renderModalNutritionList();
+          return;
+        }
+        const confirmBtn = ev.target.closest('[data-pf-nutr-confirm]');
+        if (confirmBtn) {
+          commitModalNutrientEdit(confirmBtn.dataset.pfNutrConfirm);
+          return;
+        }
+        if (ev.target.closest('[data-pf-nutr-cancel]')) {
+          activeModalEditField = null;
+          renderModalNutritionList();
+        }
+      });
+
+      nutrListEl.addEventListener('keydown', function (ev) {
+        if (ev.target && ev.target.id === 'pf-nutr-edit-input') {
+          if (ev.key === 'Enter') {
+            ev.preventDefault();
+            if (activeModalEditField) {
+              commitModalNutrientEdit(activeModalEditField);
+            }
+          } else if (ev.key === 'Escape') {
+            ev.preventDefault();
+            ev.stopPropagation();
+            activeModalEditField = null;
+            renderModalNutritionList();
+          }
+        }
+      });
+
+      function applyOffProduct(product) {
+        selectedOffProduct = product;
+        if (Domain.isDiscreteUnit(unitSelect.value) && !unitSizeValInput.value.trim()) {
+          if (unitSelect.value === 'Dosen' && product.packageGrams && product.packageGrams > 0) {
+            unitSizeValInput.value = String(product.packageGrams);
+            unitSizeUnitSelect.value = product.packageMeasureUnit === 'ml' ? 'ml' : 'g';
+          } else if (unitSelect.value === 'Stück' && product.servingQuantity && product.servingQuantity > 0) {
+            unitSizeValInput.value = String(product.servingQuantity);
+            unitSizeUnitSelect.value = 'g';
+          }
+        }
+        const sizeDraft = getCurrentUnitSizeDraft();
+        const hasExplicitSize = Boolean(sizeDraft && typeof sizeDraft.menge === 'number' && sizeDraft.menge > 0);
+        const scaled = OFF.scaleNutrientsForUnit(product, unitSelect.value, hasExplicitSize);
+        C.NUTRITION_FIELDS.forEach(function (f) {
+          nutritionDraft[f.key] = scaled.naehrwerte[f.key];
+        });
+        nutritionDraft.quelle = 'openfoodfacts';
+        nutritionDraft.offCode = scaled.naehrwerte.offCode;
+        nutritionDraft.offProduktName = scaled.naehrwerte.offProduktName;
+        offScaleNote = scaled.note;
+
+        if (!nameInput.value.trim() || nameInput.dataset.fromOff === '1') {
+          nameInput.value = product.name;
+          nameInput.dataset.fromOff = '1';
+        }
+
+        offListEl.hidden = true;
+        offStatus.hidden = false;
+        offStatus.className = 'off-search-status is-success';
+        offStatus.textContent = 'Übernommen: ' + product.name + (product.brand ? ' (' + product.brand + ')' : '');
+        renderModalNutritionList();
+      }
+
+      function runOffSearch() {
+        const q = offInput.value.trim();
+        if (q.length < 2) {
+          offStatus.hidden = false;
+          offStatus.className = 'off-search-status is-error';
+          offStatus.textContent = 'Bitte gib mindestens 2 Zeichen oder einen Barcode ein.';
+          offListEl.hidden = true;
+          return;
+        }
+        if (offSearchAbort) {
+          offSearchAbort.abort();
+        }
+        offSearchAbort = typeof AbortController === 'function' ? new AbortController() : null;
+        offStatus.hidden = false;
+        offStatus.className = 'off-search-status';
+        offStatus.textContent = 'Suche bei OpenFoodFacts …';
+        offListEl.hidden = true;
+        offBtn.disabled = true;
+
+        OFF.searchProducts(q, offSearchAbort ? offSearchAbort.signal : undefined).then(function (res) {
+          offBtn.disabled = false;
+          if (res.aborted) return;
+          if (!res.ok) {
+            offStatus.hidden = false;
+            offStatus.className = 'off-search-status is-error';
+            offStatus.textContent = res.error || 'Suche fehlgeschlagen.';
+            offListEl.hidden = true;
+            return;
+          }
+
+          offResults = res.products || [];
+          if (offResults.length === 0) {
+            offStatus.hidden = false;
+            offStatus.className = 'off-search-status';
+            offStatus.textContent = 'Keine Produkte bei OpenFoodFacts gefunden.';
+            offListEl.hidden = true;
+            return;
+          }
+
+          offStatus.hidden = false;
+          offStatus.className = 'off-search-status';
+          offStatus.textContent = offResults.length + ' Treffer gefunden – zum Übernehmen anklicken:';
+          offListEl.hidden = false;
+          offListEl.innerHTML = offResults.map(function (p, idx) {
+            const n = p.nutrientsPer100 || {};
+            const metaParts = [];
+            if (p.brand) metaParts.push(p.brand);
+            if (p.quantity) metaParts.push(p.quantity);
+            const macroParts = [];
+            if (n.kalorien !== null) macroParts.push(U.formatNumber(n.kalorien) + ' kcal');
+            if (n.protein !== null) macroParts.push('P ' + U.formatNumber(n.protein) + ' g');
+            if (n.kohlenhydrate !== null) macroParts.push('KH ' + U.formatNumber(n.kohlenhydrate) + ' g');
+            if (n.fette !== null) macroParts.push('F ' + U.formatNumber(n.fette) + ' g');
+            if (n.ballaststoffe !== null) macroParts.push('Bal ' + U.formatNumber(n.ballaststoffe) + ' g');
+
+            return (
+              '<button type="button" class="off-result-item" data-off-idx="' + idx + '">' +
+                '<div class="off-result-title">' + escapeHtml(p.name) + '</div>' +
+                (metaParts.length > 0
+                  ? '<div class="off-result-sub">' + escapeHtml(metaParts.join(' · ')) + '</div>'
+                  : '') +
+                '<div class="off-result-macros">' +
+                  (macroParts.length > 0
+                    ? escapeHtml('pro 100 g/ml: ' + macroParts.join(' · '))
+                    : 'Keine Nährwerte bei OpenFoodFacts hinterlegt') +
+                '</div>' +
+              '</button>'
+            );
+          }).join('');
+        });
+      }
+
+      offBtn.addEventListener('click', runOffSearch);
+      offInput.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Enter') {
+          ev.preventDefault();
+          runOffSearch();
+        }
+      });
+      offListEl.addEventListener('click', function (ev) {
+        const itemBtn = ev.target.closest('[data-off-idx]');
+        if (!itemBtn) return;
+        const idx = Number(itemBtn.dataset.offIdx);
+        if (offResults[idx]) {
+          applyOffProduct(offResults[idx]);
+        }
+      });
+
+      nameInput.addEventListener('input', function () {
+        delete nameInput.dataset.fromOff;
+      });
+
+      unitSelect.addEventListener('change', function () {
+        syncUnitSizeVisibility();
+        if (selectedOffProduct) {
+          applyOffProduct(selectedOffProduct);
+        } else {
+          renderModalNutritionList();
+        }
+      });
+
+      unitSizeValInput.addEventListener('input', function () {
+        if (selectedOffProduct) {
+          applyOffProduct(selectedOffProduct);
+        } else {
+          renderModalNutritionList();
+        }
+      });
+
+      unitSizeUnitSelect.addEventListener('change', function () {
+        if (selectedOffProduct) {
+          applyOffProduct(selectedOffProduct);
+        } else {
+          renderModalNutritionList();
+        }
+      });
+
+      syncUnitSizeVisibility();
+      renderModalNutritionList();
+
       form.addEventListener('submit', function (ev) {
         ev.preventDefault();
+        if (activeModalEditField) {
+          commitModalNutrientEdit(activeModalEditField);
+          if (activeModalEditField) return;
+        }
         const payload = {
-          name: document.getElementById('pf-name').value,
+          name: nameInput.value,
           menge: document.getElementById('pf-menge').value,
-          einheit: document.getElementById('pf-einheit').value
+          einheit: unitSelect.value,
+          einheitsGroesse: getCurrentUnitSizeDraft(),
+          naehrwerte: nutritionDraft
         };
         const result = isEdit
           ? controller.updatePantryItem(existingItem.id, payload)
@@ -1133,9 +2177,10 @@
     // =========================================================================
 
     function openPantryAdjustModal(item) {
+      const purchaseUnit = Domain.getPantryPurchaseUnit(item);
       const compatibleUnits = U.getCompatibleUnits(item.einheit);
       const unitOpts = compatibleUnits.map(function (u) {
-        return '<option value="' + escapeHtml(u) + '"' + (u === item.einheit ? ' selected' : '') + '>' + escapeHtml(u) + '</option>';
+        return '<option value="' + escapeHtml(u) + '"' + (u === purchaseUnit ? ' selected' : '') + '>' + escapeHtml(u) + '</option>';
       }).join('');
 
       const bodyHtml =
@@ -1146,10 +2191,10 @@
           '<div class="form-row">' +
             '<div class="form-group">' +
               '<label class="form-label" for="pa-delta">Änderung (+ auffüllen / − abziehen)</label>' +
-              '<input type="number" id="pa-delta" class="input" step="any" required placeholder="z. B. 500 oder -100">' +
+              '<input type="number" id="pa-delta" class="input" step="any" required placeholder="z. B. 1 oder 500">' +
             '</div>' +
             '<div class="form-group">' +
-              '<label class="form-label" for="pa-unit">Einheit (kompatibel)</label>' +
+              '<label class="form-label" for="pa-unit">Einkaufseinheit</label>' +
               '<select id="pa-unit" class="select">' + unitOpts + '</select>' +
             '</div>' +
           '</div>' +
@@ -1203,11 +2248,41 @@
 
     function openRecipeFormModal(existingRecipe) {
       const isEdit = Boolean(existingRecipe);
+      const initialState = controller.getState();
       const rows = isEdit
         ? existingRecipe.zutaten.map(function (z) {
-            return { id: z.id, vorratId: z.vorratId || null, name: z.name, menge: String(z.menge), einheit: z.einheit };
+            const existingPantry = Domain.findPantryItemForIngredient(initialState, z.vorratId, z.name);
+            return {
+              id: z.id,
+              vorratId: existingPantry ? existingPantry.id : (z.vorratId || null),
+              name: z.name,
+              menge: String(z.menge),
+              einheit: z.einheit,
+              naehrwerte: Domain.hasAnyNutrition(z.naehrwerte) ? Domain.normalizeNutrition(z.naehrwerte) : null,
+              pantryStock: existingPantry ? String(existingPantry.menge) : '',
+              pantryStockUnit: existingPantry ? existingPantry.einheit : z.einheit,
+              pantryStockDirty: false,
+              fromOpenFoodFacts: false,
+              _unitManuallySet: true,
+              _searchSource: 'local',
+              _offProduct: null
+            };
           })
-        : [{ id: Domain.generateId('zut'), vorratId: null, name: '', menge: '', einheit: 'g' }];
+        : [{
+            id: Domain.generateId('zut'),
+            vorratId: null,
+            name: '',
+            menge: '',
+            einheit: 'g',
+            naehrwerte: null,
+            pantryStock: '',
+            pantryStockUnit: 'g',
+            pantryStockDirty: false,
+            fromOpenFoodFacts: false,
+            _unitManuallySet: false,
+            _searchSource: 'local',
+            _offProduct: null
+          }];
 
       const bodyHtml =
         '<form id="recipe-form" novalidate>' +
@@ -1224,12 +2299,13 @@
             '</textarea>' +
           '</div>' +
           '<div class="form-group">' +
-            '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:0.25rem;">' +
-              '<label class="form-label" style="margin:0;">Zutaten * <span style="font-weight:400;color:var(--text-muted);">(Vorschläge aus Vorrat beim Tippen)</span></label>' +
+            '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:0.25rem;gap:0.5rem;flex-wrap:wrap;">' +
+              '<label class="form-label" style="margin:0;">Zutaten * <span style="font-weight:400;color:var(--text-muted);">(Symbol links: Vorrat ↔ OpenFoodFacts)</span></label>' +
               '<button type="button" class="btn btn-soft btn-xs" id="rf-add-row">+ Zutat hinzufügen</button>' +
             '</div>' +
             '<div id="rf-ingredients-rows"></div>' +
           '</div>' +
+          '<div id="rf-nutrition-preview"></div>' +
         '</form>';
 
       const footerHtml =
@@ -1241,13 +2317,20 @@
       openModalHtml(isEdit ? 'Rezept bearbeiten' : 'Neues Rezept erstellen', bodyHtml, footerHtml);
 
       const rowsContainer = document.getElementById('rf-ingredients-rows');
+      const nutrPreviewEl = document.getElementById('rf-nutrition-preview');
       const errBox = document.getElementById('recipe-form-errors');
+
+      function updateRecipeNutritionPreview() {
+        if (!nutrPreviewEl) return;
+        const calc = Domain.calculateIngredientsNutrition(controller.getState(), rows);
+        nutrPreviewEl.innerHTML = renderCalculatedNutritionBoxHtml(calc, 'Berechnete Nährwerte (Vorschau)');
+      }
 
       function checkRowCompatibility(row) {
         const currentState = controller.getState();
         const pantryItem = Domain.findPantryItemForIngredient(currentState, row.vorratId, row.name);
         if (!pantryItem) return null;
-        if (!U.areUnitsCompatible(row.einheit, pantryItem.einheit)) {
+        if (!Domain.isIngredientCompatibleWithPantry(row.einheit, pantryItem)) {
           return (
             'Warnung: „' +
             pantryItem.name +
@@ -1280,15 +2363,104 @@
         }
       }
 
+      const ICON_LOCAL_DB =
+        '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+          '<ellipse cx="12" cy="5" rx="8" ry="3"/>' +
+          '<path d="M4 5v6c0 1.66 3.58 3 8 3s8-1.34 8-3V5"/>' +
+          '<path d="M4 11v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6"/>' +
+        '</svg>';
+
+      const ICON_OPENFOODFACTS =
+        '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+          '<circle cx="12" cy="12" r="9"/>' +
+          '<path d="M3.6 9h16.8M3.6 15h16.8"/>' +
+          '<path d="M11.5 3a14 14 0 0 0 0 18M12.5 3a14 14 0 0 1 0 18"/>' +
+        '</svg>';
+
+      const rowSearchHandles = {};
+
+      function buildRowStockBarInnerHtml(row) {
+        const currentState = controller.getState();
+        const pantryItem = Domain.findPantryItemForIngredient(currentState, row.vorratId, row.name);
+        const stockUnit = pantryItem ? pantryItem.einheit : (row.pantryStockUnit || row.einheit);
+        const stockVal =
+          row.pantryStock !== '' && row.pantryStock !== null && typeof row.pantryStock !== 'undefined'
+            ? String(row.pantryStock)
+            : (pantryItem ? String(pantryItem.menge) : (row.fromOpenFoodFacts ? '0' : ''));
+
+        let statusHtml = '';
+        if (row.fromOpenFoodFacts && !pantryItem) {
+          const kcal = row.naehrwerte && typeof row.naehrwerte.kalorien === 'number'
+            ? ' · ' + U.formatNumber(row.naehrwerte.kalorien) + ' kcal'
+            : '';
+          statusHtml =
+            '<span class="badge badge-success">Wird im Vorrat gespeichert (OpenFoodFacts' + escapeHtml(kcal) + ')</span>';
+        } else if (row.fromOpenFoodFacts && pantryItem) {
+          statusHtml = '<span class="badge badge-success">Vorrat &amp; OpenFoodFacts-Nährwerte werden aktualisiert</span>';
+        } else if (pantryItem) {
+          statusHtml = '<span class="ing-stock-status">Im Vorrat vorhanden</span>';
+        } else {
+          statusHtml = '<span class="ing-stock-status">Optional: Menge eintragen, um im Vorrat anzulegen</span>';
+        }
+
+        return (
+          '<label class="ing-stock-label">' +
+            '<span>Vorhandener Vorrat:</span>' +
+            '<input type="number" min="0" step="any" class="input ing-stock-input" ' +
+              'value="' + escapeHtml(stockVal) + '" placeholder="0" aria-label="Vorhandene Menge im Vorrat">' +
+            '<span class="ing-stock-unit">' + escapeHtml(stockUnit) + '</span>' +
+          '</label>' +
+          statusHtml
+        );
+      }
+
+      function updateRowStockBar(rowEl, row) {
+        let barEl = rowEl.querySelector('.editor-ingredient-stock-bar');
+        const hasName = Boolean(String(row.name || '').trim());
+        if (!hasName && !row.fromOpenFoodFacts) {
+          if (barEl) barEl.parentNode.removeChild(barEl);
+          return;
+        }
+        if (!barEl) {
+          barEl = document.createElement('div');
+          barEl.className = 'editor-ingredient-stock-bar';
+          rowEl.appendChild(barEl);
+        }
+        barEl.innerHTML = buildRowStockBarInnerHtml(row);
+      }
+
       function renderIngredientRows() {
+        Object.keys(rowSearchHandles).forEach(function (k) {
+          if (rowSearchHandles[k]) rowSearchHandles[k].close();
+          delete rowSearchHandles[k];
+        });
+
         rowsContainer.innerHTML = rows.map(function (row, idx) {
+          const isOff = row._searchSource === 'off';
           const warnMsg = checkRowCompatibility(row);
+          const placeholder = isOff
+            ? 'Bei OpenFoodFacts suchen (z. B. Zucchini) …'
+            : 'Zutat aus Vorrat tippen (z. B. Mehl)';
+          const toggleTitle = isOff
+            ? 'Suche: OpenFoodFacts (klicken für lokale Vorratsdatenbank)'
+            : 'Suche: Lokale Vorratsdatenbank (klicken für OpenFoodFacts)';
+          const showStockBar = Boolean(String(row.name || '').trim()) || row.fromOpenFoodFacts;
+
           return (
             '<div class="editor-ingredient-row" data-row-idx="' + idx + '">' +
-              '<div class="autocomplete-wrap ing-name-wrap">' +
-                '<input type="text" class="input ing-name-input" ' +
-                  'placeholder="Zutat tippen (z. B. Mehl)" value="' + escapeHtml(row.name) + '" aria-label="Zutat Name">' +
-                '<div class="ac-dropdown" role="listbox" hidden></div>' +
+              '<div class="ing-input-combo">' +
+                '<button type="button" class="ing-source-btn ' + (isOff ? 'is-off' : 'is-local') + '" ' +
+                  'data-toggle-source="' + idx + '" ' +
+                  'aria-pressed="' + (isOff ? 'true' : 'false') + '" ' +
+                  'title="' + escapeHtml(toggleTitle) + '" ' +
+                  'aria-label="' + escapeHtml(toggleTitle) + '">' +
+                  (isOff ? ICON_OPENFOODFACTS : ICON_LOCAL_DB) +
+                '</button>' +
+                '<div class="autocomplete-wrap ing-name-wrap">' +
+                  '<input type="text" class="input ing-name-input" ' +
+                    'placeholder="' + escapeHtml(placeholder) + '" value="' + escapeHtml(row.name) + '" aria-label="Zutat Name">' +
+                  '<div class="ac-dropdown" role="listbox" hidden></div>' +
+                '</div>' +
               '</div>' +
               '<input type="number" class="input ing-qty-input" min="0.001" step="any" ' +
                 'placeholder="Menge" value="' + escapeHtml(row.menge) + '" aria-label="Zutat Menge">' +
@@ -1298,11 +2470,12 @@
               '<button type="button" class="btn btn-danger-ghost btn-sm ing-remove-btn" ' +
                 'data-remove-row="' + idx + '"' + (rows.length <= 1 ? ' disabled' : '') + ' aria-label="Zutat entfernen">×</button>' +
               (warnMsg ? '<div class="editor-ingredient-warn">' + escapeHtml(warnMsg) + '</div>' : '') +
+              (showStockBar ? '<div class="editor-ingredient-stock-bar">' + buildRowStockBarInnerHtml(row) + '</div>' : '') +
             '</div>'
           );
         }).join('');
 
-        // Live-Vorschläge aus der Vorratsdatenbank an jede Zutatenzeile binden
+        // Suche (Lokal oder OpenFoodFacts) an jede Zutatenzeile binden
         Array.from(rowsContainer.querySelectorAll('.editor-ingredient-row')).forEach(function (rowEl) {
           const idx = Number(rowEl.dataset.rowIdx);
           const row = rows[idx];
@@ -1311,17 +2484,57 @@
           const unitSel = rowEl.querySelector('.ing-unit-select');
           const qtyInput = rowEl.querySelector('.ing-qty-input');
 
-          attachPantryAutocomplete(nameInput, acList, function (selectedPantryItem) {
-            row.name = selectedPantryItem.name;
-            row.vorratId = selectedPantryItem.id;
-            if (!U.areUnitsCompatible(row.einheit, selectedPantryItem.einheit)) {
-              row.einheit = selectedPantryItem.einheit;
-              if (unitSel) unitSel.value = selectedPantryItem.einheit;
+          rowSearchHandles[idx] = attachRecipeIngredientSearch(nameInput, acList, {
+            getSource: function () {
+              return row._searchSource === 'off' ? 'off' : 'local';
+            },
+            onSelectLocal: function (selectedPantryItem) {
+              const usageUnit = U.getUsageUnit(Domain.getPantryPurchaseUnit(selectedPantryItem));
+              row.name = selectedPantryItem.name;
+              row.vorratId = selectedPantryItem.id;
+              row.einheit = usageUnit;
+              row.naehrwerte = null;
+              row.pantryStock = String(selectedPantryItem.menge);
+              row.pantryStockUnit = selectedPantryItem.einheit;
+              row.pantryStockDirty = false;
+              row.fromOpenFoodFacts = false;
+              row._offProduct = null;
+              row._unitManuallySet = false;
+              if (unitSel) unitSel.value = usageUnit;
+              updateRowWarnOnly(rowEl, row);
+              updateRowStockBar(rowEl, row);
+              updateRecipeNutritionPreview();
+              if (qtyInput) qtyInput.focus();
+            },
+            onSelectOff: function (product) {
+              row.name = product.name;
+              row._offProduct = product;
+              row.fromOpenFoodFacts = true;
+              const match = Domain.findPantryItemByName(controller.getState(), product.name);
+              row.vorratId = match ? match.id : null;
+              if (match && !row._unitManuallySet) {
+                const usageUnit = U.getUsageUnit(Domain.getPantryPurchaseUnit(match));
+                row.einheit = usageUnit;
+                if (unitSel) unitSel.value = usageUnit;
+              }
+              if (match) {
+                row.pantryStock = String(match.menge);
+                row.pantryStockUnit = match.einheit;
+                row.pantryStockDirty = false;
+              } else {
+                row.pantryStock = row.pantryStockDirty ? row.pantryStock : '0';
+                row.pantryStockUnit = row.einheit;
+              }
+              const scaled = OFF.scaleNutrientsForUnit(product, row.einheit);
+              row.naehrwerte = Domain.normalizeNutrition(scaled.naehrwerte);
+              updateRowWarnOnly(rowEl, row);
+              updateRowStockBar(rowEl, row);
+              updateRecipeNutritionPreview();
+              if (qtyInput) qtyInput.focus();
             }
-            updateRowWarnOnly(rowEl, row);
-            if (qtyInput) qtyInput.focus();
           });
         });
+        updateRecipeNutritionPreview();
       }
 
       renderIngredientRows();
@@ -1335,11 +2548,37 @@
 
         if (ev.target.classList.contains('ing-name-input')) {
           row.name = ev.target.value;
+          row._offProduct = null;
+          row.naehrwerte = null;
+          row.fromOpenFoodFacts = false;
           const match = Domain.findPantryItemByName(controller.getState(), row.name);
           row.vorratId = match ? match.id : null;
+          if (match) {
+            if (!row._unitManuallySet) {
+              const usageUnit = U.getUsageUnit(Domain.getPantryPurchaseUnit(match));
+              row.einheit = usageUnit;
+              const unitSel = rowEl.querySelector('.ing-unit-select');
+              if (unitSel) unitSel.value = usageUnit;
+            }
+            if (!row.pantryStockDirty) {
+              row.pantryStock = String(match.menge);
+            }
+            row.pantryStockUnit = match.einheit;
+          } else {
+            if (!row.pantryStockDirty) {
+              row.pantryStock = '';
+            }
+            row.pantryStockUnit = row.einheit;
+          }
           updateRowWarnOnly(rowEl, row);
+          updateRowStockBar(rowEl, row);
+          updateRecipeNutritionPreview();
         } else if (ev.target.classList.contains('ing-qty-input')) {
           row.menge = ev.target.value;
+          updateRecipeNutritionPreview();
+        } else if (ev.target.classList.contains('ing-stock-input')) {
+          row.pantryStock = ev.target.value;
+          row.pantryStockDirty = true;
         }
       });
 
@@ -1352,22 +2591,76 @@
 
         if (ev.target.classList.contains('ing-unit-select')) {
           row.einheit = ev.target.value;
+          row._unitManuallySet = true;
+          const match = Domain.findPantryItemForIngredient(controller.getState(), row.vorratId, row.name);
+          if (!match) {
+            row.pantryStockUnit = row.einheit;
+          }
+          if (row._offProduct) {
+            const scaled = OFF.scaleNutrientsForUnit(row._offProduct, row.einheit);
+            row.naehrwerte = Domain.normalizeNutrition(scaled.naehrwerte);
+          }
           updateRowWarnOnly(rowEl, row);
+          updateRowStockBar(rowEl, row);
+          updateRecipeNutritionPreview();
         } else if (ev.target.classList.contains('ing-name-input')) {
           const match = Domain.findPantryItemByName(controller.getState(), row.name);
           if (match) {
             row.vorratId = match.id;
-            if (!row.menge && !U.areUnitsCompatible(row.einheit, match.einheit)) {
-              row.einheit = match.einheit;
+            if (!row._unitManuallySet) {
+              const usageUnit = U.getUsageUnit(Domain.getPantryPurchaseUnit(match));
+              row.einheit = usageUnit;
               const unitSel = rowEl.querySelector('.ing-unit-select');
-              if (unitSel) unitSel.value = match.einheit;
+              if (unitSel) unitSel.value = usageUnit;
             }
+            if (!row.pantryStockDirty) {
+              row.pantryStock = String(match.menge);
+            }
+            row.pantryStockUnit = match.einheit;
             updateRowWarnOnly(rowEl, row);
+            updateRowStockBar(rowEl, row);
+            updateRecipeNutritionPreview();
           }
         }
       });
 
       rowsContainer.addEventListener('click', function (ev) {
+        const toggleBtn = ev.target.closest('[data-toggle-source]');
+        if (toggleBtn) {
+          const idx = Number(toggleBtn.dataset.toggleSource);
+          const row = rows[idx];
+          const rowEl = toggleBtn.closest('.editor-ingredient-row');
+          if (!row || !rowEl) return;
+
+          row._searchSource = row._searchSource === 'off' ? 'local' : 'off';
+          const isOff = row._searchSource === 'off';
+          const title = isOff
+            ? 'Suche: OpenFoodFacts (klicken für lokale Vorratsdatenbank)'
+            : 'Suche: Lokale Vorratsdatenbank (klicken für OpenFoodFacts)';
+
+          toggleBtn.classList.toggle('is-off', isOff);
+          toggleBtn.classList.toggle('is-local', !isOff);
+          toggleBtn.setAttribute('aria-pressed', isOff ? 'true' : 'false');
+          toggleBtn.setAttribute('title', title);
+          toggleBtn.setAttribute('aria-label', title);
+          toggleBtn.innerHTML = isOff ? ICON_OPENFOODFACTS : ICON_LOCAL_DB;
+
+          const nameInput = rowEl.querySelector('.ing-name-input');
+          if (nameInput) {
+            nameInput.placeholder = isOff
+              ? 'Bei OpenFoodFacts suchen (z. B. Zucchini) …'
+              : 'Zutat aus Vorrat tippen (z. B. Mehl)';
+            nameInput.focus();
+          }
+          if (rowSearchHandles[idx]) {
+            rowSearchHandles[idx].close();
+            if (nameInput && nameInput.value.trim()) {
+              rowSearchHandles[idx].refresh();
+            }
+          }
+          return;
+        }
+
         const btn = ev.target.closest('[data-remove-row]');
         if (!btn) return;
         const idx = Number(btn.dataset.removeRow);
@@ -1378,7 +2671,21 @@
       });
 
       document.getElementById('rf-add-row').addEventListener('click', function () {
-        rows.push({ id: Domain.generateId('zut'), vorratId: null, name: '', menge: '', einheit: 'g' });
+        rows.push({
+          id: Domain.generateId('zut'),
+          vorratId: null,
+          name: '',
+          menge: '',
+          einheit: 'g',
+          naehrwerte: null,
+          pantryStock: '',
+          pantryStockUnit: 'g',
+          pantryStockDirty: false,
+          fromOpenFoodFacts: false,
+          _unitManuallySet: false,
+          _searchSource: 'local',
+          _offProduct: null
+        });
         renderIngredientRows();
         const inputs = rowsContainer.querySelectorAll('.ing-name-input');
         if (inputs.length > 0) inputs[inputs.length - 1].focus();
@@ -1607,7 +2914,7 @@
 
         // Prüfe sofort auf Einheitenkonflikt, auch bevor die Menge eingegeben wurde
         const matchedPantry = Domain.findPantryItemForIngredient(previewBaseState, directDraft.vorratId, directDraft.name);
-        if (matchedPantry && !U.areUnitsCompatible(directDraft.einheit, matchedPantry.einheit)) {
+        if (matchedPantry && !Domain.isIngredientCompatibleWithPantry(directDraft.einheit, matchedPantry)) {
           renderImpactBox({
             ok: false,
             errors: [
@@ -1635,13 +2942,15 @@
         renderImpactBox(Domain.simulateDirectIngredientImpact(previewBaseState, directDraft), '');
       }
 
+      let directUnitManuallySet = Boolean(existingDirect);
+
       attachPantryAutocomplete(directNameInput, directAcList, function (selectedPantryItem) {
+        const usageUnit = U.getUsageUnit(Domain.getPantryPurchaseUnit(selectedPantryItem));
         directDraft.name = selectedPantryItem.name;
         directDraft.vorratId = selectedPantryItem.id;
-        if (!U.areUnitsCompatible(directDraft.einheit, selectedPantryItem.einheit)) {
-          directDraft.einheit = selectedPantryItem.einheit;
-          directUnitSelect.value = selectedPantryItem.einheit;
-        }
+        directDraft.einheit = usageUnit;
+        directUnitSelect.value = usageUnit;
+        directUnitManuallySet = false;
         renderActivePanel();
         directQtyInput.focus();
       });
@@ -1673,6 +2982,11 @@
         directDraft.name = directNameInput.value;
         const match = Domain.findPantryItemByName(previewBaseState, directDraft.name);
         directDraft.vorratId = match ? match.id : null;
+        if (match && !directUnitManuallySet) {
+          const usageUnit = U.getUsageUnit(Domain.getPantryPurchaseUnit(match));
+          directDraft.einheit = usageUnit;
+          directUnitSelect.value = usageUnit;
+        }
         renderActivePanel();
       });
 
@@ -1683,6 +2997,7 @@
 
       directUnitSelect.addEventListener('change', function () {
         directDraft.einheit = directUnitSelect.value;
+        directUnitManuallySet = true;
         renderActivePanel();
       });
 
@@ -1727,12 +3042,19 @@
         const reqText = U.formatBaseQuantity(entry.requestedBase, entry.family);
         const dedText = U.formatBaseQuantity(entry.deductedBase, entry.family);
         const shortText = U.formatBaseQuantity(entry.shortageBase, entry.family);
+        const linkedShop = entry.shoppingItemId
+          ? state.einkaufsliste.find(function (s) { return s.id === entry.shoppingItemId; })
+          : null;
+        const shortageStillOpen = entry.shortageBase > U.EPSILON && !(linkedShop && linkedShop.checked);
+
         let statusBadge = '';
-        if (entry.shortageBase > U.EPSILON && entry.deductedBase > U.EPSILON) {
+        if (shortageStillOpen && entry.deductedBase > U.EPSILON) {
           statusBadge =
             '<span class="badge badge-warn">Vorrat: −' + escapeHtml(dedText) + ' · Einkaufsliste: +' + escapeHtml(shortText) + '</span>';
-        } else if (entry.shortageBase > U.EPSILON) {
+        } else if (shortageStillOpen) {
           statusBadge = '<span class="badge badge-danger">Einkaufsliste: +' + escapeHtml(shortText) + '</span>';
+        } else if (entry.shortageBase > U.EPSILON && linkedShop && linkedShop.checked) {
+          statusBadge = '<span class="badge badge-success">Gekauft / erledigt</span>';
         } else {
           statusBadge = '<span class="badge badge-success">Aus Vorrat: −' + escapeHtml(dedText) + '</span>';
         }
@@ -1745,6 +3067,7 @@
       }).join('');
 
       const typeLabel = assignment.entryType === 'ingredient' ? 'Direkte Zutat' : 'Rezept';
+      const slotNutrCalc = Domain.calculateIngredientsNutrition(state, assignment.zutatenSnapshot || []);
       const bodyHtml =
         '<p style="margin:0 0 0.75rem;color:var(--text-secondary);font-size:0.9rem;">' +
           '<span class="badge ' + (assignment.entryType === 'ingredient' ? 'badge-neutral' : 'badge-success') + '" style="margin-right:0.45rem;">' + typeLabel + '</span>' +
@@ -1752,6 +3075,9 @@
         '</p>' +
         '<h4 style="margin:0 0 0.5rem;font-size:0.92rem;">Verbuchte Zutaten &amp; Mengenabzug</h4>' +
         '<ul class="ingredient-list">' + ledgerHtml + '</ul>' +
+        '<div style="margin-top:0.85rem;">' +
+          renderCalculatedNutritionBoxHtml(slotNutrCalc, 'Berechnete Nährwerte') +
+        '</div>' +
         '<p style="margin:0.85rem 0 0;font-size:0.82rem;color:var(--text-muted);">' +
           'Beim Entfernen oder Austauschen werden die oben aufgeführten Fehlmengen auf der Einkaufsliste reduziert/entfernt und die abgezogenen Vorratsmengen wieder gutgeschrieben (Rollback).' +
         '</p>';
@@ -1913,7 +3239,58 @@
         return;
       }
       if (action === 'pantry-quick-delta') {
-        controller.adjustPantryQuantity(target.dataset.id, Number(target.dataset.delta));
+        controller.adjustPantryQuantity(target.dataset.id, Number(target.dataset.delta), target.dataset.unit || undefined);
+        return;
+      }
+      if (action === 'pantry-nutr-toggle') {
+        const itemId = target.dataset.id;
+        if (uiState.expandedPantryNutritionIds.has(itemId)) {
+          uiState.expandedPantryNutritionIds.delete(itemId);
+          if (uiState.pantryEditingNutrition && uiState.pantryEditingNutrition.itemId === itemId) {
+            uiState.pantryEditingNutrition = null;
+          }
+        } else {
+          uiState.expandedPantryNutritionIds.add(itemId);
+        }
+        const listContainer = document.getElementById('pantry-list-container');
+        if (listContainer) {
+          listContainer.innerHTML = renderPantryListHtml(controller.getState());
+        }
+        return;
+      }
+      if (action === 'pantry-nutr-edit') {
+        uiState.pantryEditingNutrition = {
+          itemId: target.dataset.id,
+          fieldKey: target.dataset.field
+        };
+        const listContainer = document.getElementById('pantry-list-container');
+        if (listContainer) {
+          listContainer.innerHTML = renderPantryListHtml(controller.getState());
+          const inp = listContainer.querySelector('[data-nutr-inline-input]');
+          if (inp) {
+            inp.focus();
+            inp.select();
+          }
+        }
+        return;
+      }
+      if (action === 'pantry-nutr-cancel') {
+        uiState.pantryEditingNutrition = null;
+        const listContainer = document.getElementById('pantry-list-container');
+        if (listContainer) {
+          listContainer.innerHTML = renderPantryListHtml(controller.getState());
+        }
+        return;
+      }
+      if (action === 'pantry-nutr-confirm') {
+        const listContainer = document.getElementById('pantry-list-container');
+        const inp = listContainer ? listContainer.querySelector('[data-nutr-inline-input]') : null;
+        const rawVal = inp ? inp.value : '';
+        const res = controller.updatePantryNutritionField(target.dataset.id, target.dataset.field, rawVal);
+        if (res.ok) {
+          uiState.pantryEditingNutrition = null;
+          render();
+        }
         return;
       }
       if (action === 'pantry-delete') {
@@ -1961,6 +3338,12 @@
         return;
       }
 
+      // Ziele & Auswertung
+      if (action === 'toggle-calories-only') {
+        controller.toggleCaloriesOnlyEvaluation();
+        return;
+      }
+
       // Backup
       if (action === 'backup-export') {
         controller.exportBackupJson();
@@ -1971,6 +3354,31 @@
       const target = ev.target;
       if (target && target.dataset && target.dataset.action === 'shop-toggle') {
         controller.toggleShoppingItemChecked(target.dataset.id);
+      }
+    });
+
+    document.addEventListener('keydown', function (ev) {
+      const target = ev.target;
+      if (target && target.dataset && target.dataset.nutrInlineInput === '1') {
+        if (ev.key === 'Enter') {
+          ev.preventDefault();
+          const res = controller.updatePantryNutritionField(
+            target.dataset.id,
+            target.dataset.field,
+            target.value
+          );
+          if (res.ok) {
+            uiState.pantryEditingNutrition = null;
+            render();
+          }
+        } else if (ev.key === 'Escape') {
+          ev.preventDefault();
+          uiState.pantryEditingNutrition = null;
+          const listContainer = document.getElementById('pantry-list-container');
+          if (listContainer) {
+            listContainer.innerHTML = renderPantryListHtml(controller.getState());
+          }
+        }
       }
     });
 

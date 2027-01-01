@@ -25,6 +25,16 @@
     can: 'Dosen'
   });
 
+  const NUTRITION_FIELDS = Object.freeze([
+    Object.freeze({ key: 'kalorien', label: 'Kalorien', shortLabel: 'Kalorien', unit: 'kcal' }),
+    Object.freeze({ key: 'protein', label: 'Protein', shortLabel: 'Protein', unit: 'g' }),
+    Object.freeze({ key: 'kohlenhydrate', label: 'Kohlenhydrate', shortLabel: 'KH', unit: 'g' }),
+    Object.freeze({ key: 'zucker', label: 'Zucker', shortLabel: 'Zucker', unit: 'g' }),
+    Object.freeze({ key: 'fette', label: 'Fette', shortLabel: 'Fett', unit: 'g' }),
+    Object.freeze({ key: 'ungesaettigteFettsaeuren', label: 'Ungesättigte Fettsäuren', shortLabel: 'Unges. Fett', unit: 'g' }),
+    Object.freeze({ key: 'ballaststoffe', label: 'Ballaststoffe', shortLabel: 'Ballastst.', unit: 'g' })
+  ]);
+
   const DAYS = Object.freeze([
     Object.freeze({ key: 'montag', label: 'Montag', short: 'Mo', offset: 0 }),
     Object.freeze({ key: 'dienstag', label: 'Dienstag', short: 'Di', offset: 1 }),
@@ -58,6 +68,7 @@
     ALLOWED_UNITS: ALLOWED_UNITS,
     UNIT_META: UNIT_META,
     FAMILY_LABELS: FAMILY_LABELS,
+    NUTRITION_FIELDS: NUTRITION_FIELDS,
     DAYS: DAYS,
     DAY_KEYS: DAY_KEYS,
     FIXED_SLOTS: FIXED_SLOTS,
