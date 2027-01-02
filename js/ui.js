@@ -50,6 +50,8 @@
       pantryStatusFilter: 'all', // 'all' | 'in_stock' | 'empty'
       pantryFamilyFilter: 'all', // 'all' | 'weight' | 'volume' | 'count' | 'can'
       expandedPantryNutritionIds: new Set(),
+      expandedRecipeIds: new Set(),
+      collapsedMobileDays: new Set(),
       pantryEditingNutrition: null, // { itemId, fieldKey } | null
       recipeSearch: '',
       modal: null,
@@ -109,6 +111,18 @@
       });
     }
 
+    function syncStickyHeaderOffset() {
+      const headerEl = document.querySelector('.app-header');
+      if (headerEl) {
+        const h = Math.ceil(headerEl.getBoundingClientRect().height);
+        if (h > 0) {
+          document.documentElement.style.setProperty('--app-header-h', h + 'px');
+        }
+      }
+    }
+
+    global.addEventListener('resize', syncStickyHeaderOffset);
+
     navButtons.forEach(function (btn) {
       btn.addEventListener('click', function () {
         const tab = btn.dataset.tab;
@@ -116,6 +130,7 @@
           uiState.activeTab = tab;
           uiState.importErrors = [];
           uiState.expandedPantryNutritionIds.clear();
+          uiState.expandedRecipeIds.clear();
           uiState.pantryEditingNutrition = null;
           render();
         }
@@ -129,6 +144,7 @@
     function render() {
       updateHeaderBadges();
       updateStorageBanner(controller.getStorageStatus());
+      syncStickyHeaderOffset();
 
       if (uiState.activeTab === 'wochenplan') {
         renderWochenplanView();
@@ -871,7 +887,8 @@
         const dayIso = D.addDaysToIso(weekKey, day.offset);
         const isToday = dayIso === todayIso;
         return (
-          '<a href="#day-card-' + escapeHtml(day.key) + '" class="day-jump-pill' + (isToday ? ' is-today' : '') + '">' +
+          '<a href="#day-card-' + escapeHtml(day.key) + '" class="day-jump-pill' + (isToday ? ' is-today' : '') + '" ' +
+            'data-action="mobile-day-jump" data-day="' + escapeHtml(day.key) + '">' +
             escapeHtml(day.short) +
           '</a>'
         );
@@ -881,6 +898,13 @@
         const dayIso = D.addDaysToIso(weekKey, day.offset);
         const isToday = dayIso === todayIso;
         const dayEval = Domain.calculateDayNutrition(state, weekKey, day.key);
+        const isCollapsed = uiState.collapsedMobileDays.has(day.key);
+        const plannedCount = C.FIXED_SLOTS.reduce(function (acc, slot) {
+          const assignment =
+            weekData.slots && weekData.slots[day.key] ? weekData.slots[day.key][slot.key] : null;
+          return acc + (assignment ? 1 : 0);
+        }, 0);
+
         const slotRows = C.FIXED_SLOTS.map(function (slot) {
           const assignment =
             weekData.slots && weekData.slots[day.key] ? weekData.slots[day.key][slot.key] : null;
@@ -895,17 +919,29 @@
         }).join('');
 
         return (
-          '<article id="day-card-' + escapeHtml(day.key) + '" class="card mobile-day-card">' +
-            '<div class="mobile-day-header' + (isToday ? ' is-today' : '') + '">' +
-              '<span>' + escapeHtml(day.label) + (isToday ? ' (Heute)' : '') + '</span>' +
-              '<span>' + escapeHtml(D.formatGermanDate(dayIso)) + '</span>' +
-            '</div>' +
-            '<div class="mobile-slot-list">' + slotRows + '</div>' +
-            '<div class="mobile-day-nutrition">' +
-              '<div class="mobile-day-nutrition-title">Tageswerte' +
-                (state.ziele && state.ziele.nurKalorienBewerten ? ' (nur Kalorien bewertet)' : '') +
+          '<article id="day-card-' + escapeHtml(day.key) + '" class="card mobile-day-card' + (isCollapsed ? ' is-collapsed' : '') + '">' +
+            '<button type="button" class="mobile-day-header' + (isToday ? ' is-today' : '') + '" ' +
+              'data-action="mobile-day-toggle" data-day="' + escapeHtml(day.key) + '" ' +
+              'aria-expanded="' + (isCollapsed ? 'false' : 'true') + '">' +
+              '<span class="mobile-day-header-left">' +
+                '<span class="mobile-day-chevron" aria-hidden="true">' + (isCollapsed ? '▸' : '▾') + '</span>' +
+                '<span>' + escapeHtml(day.label) + (isToday ? ' (Heute)' : '') + '</span>' +
+              '</span>' +
+              '<span class="mobile-day-header-right">' +
+                (isCollapsed && plannedCount > 0
+                  ? '<span class="badge badge-neutral">' + plannedCount + ' ' + (plannedCount === 1 ? 'Eintrag' : 'Einträge') + '</span>'
+                  : '') +
+                '<span>' + escapeHtml(D.formatGermanDate(dayIso)) + '</span>' +
+              '</span>' +
+            '</button>' +
+            '<div class="mobile-day-body"' + (isCollapsed ? ' hidden' : '') + '>' +
+              '<div class="mobile-slot-list">' + slotRows + '</div>' +
+              '<div class="mobile-day-nutrition">' +
+                '<div class="mobile-day-nutrition-title">Tageswerte' +
+                  (state.ziele && state.ziele.nurKalorienBewerten ? ' (nur Kalorien bewertet)' : '') +
+                '</div>' +
+                renderDayNutritionSummaryHtml(dayEval, true) +
               '</div>' +
-              renderDayNutritionSummaryHtml(dayEval, true) +
             '</div>' +
           '</article>'
         );
@@ -1280,8 +1316,15 @@
         '<div class="recipe-grid">' +
         recipes.map(function (recipe) {
           let hasConflict = false;
+          const distinctIngredientKeys = new Set();
+          const missingIngredientKeys = new Set();
+          const isExpanded = uiState.expandedRecipeIds.has(recipe.id);
+
           const ingredientsHtml = (recipe.zutaten || []).map(function (z) {
             const pantryItem = Domain.findPantryItemForIngredient(state, z.vorratId, z.name);
+            const foodKey = pantryItem ? 'id:' + pantryItem.id : 'name:' + Domain.normalizeName(z.name);
+            distinctIngredientKeys.add(foodKey);
+
             let statusClass = 'dot-short';
             let statusNote = 'nicht im Vorrat';
             let isConflict = false;
@@ -1301,8 +1344,11 @@
                 } else {
                   statusClass = 'dot-short';
                   statusNote = 'Vorrat: ' + U.formatQuantity(pantryItem.menge, pantryItem.einheit);
+                  missingIngredientKeys.add(foodKey);
                 }
               }
+            } else {
+              missingIngredientKeys.add(foodKey);
             }
 
             return (
@@ -1317,28 +1363,60 @@
             );
           }).join('');
 
-          const nutritionCalc = Domain.calculateRecipeNutrition(state, recipe);
+          const distinctCount = distinctIngredientKeys.size || (recipe.zutaten || []).length;
+          const missingCount = missingIngredientKeys.size;
+
+          let availabilityClass = 'is-ok';
+          let availabilityText = 'Alle Zutaten vorhanden';
+          if (hasConflict) {
+            availabilityClass = 'is-conflict';
+            availabilityText =
+              missingCount > 0
+                ? missingCount + ' ' + (missingCount === 1 ? 'Zutat fehlt' : 'Zutaten fehlen') + ' · Einheitenkonflikt'
+                : 'Einheitenkonflikt mit Vorrat';
+          } else if (missingCount > 0) {
+            availabilityClass = 'is-missing';
+            availabilityText =
+              missingCount === 1 ? '1 Zutat fehlt' : missingCount + ' Zutaten fehlen';
+          }
+
+          const nutritionCalc = isExpanded ? Domain.calculateRecipeNutrition(state, recipe) : null;
 
           return (
-            '<article class="card recipe-card">' +
-              '<div class="recipe-card-header">' +
-                '<h3 class="recipe-title">' + escapeHtml(recipe.titel) + '</h3>' +
-                (hasConflict
-                  ? '<span class="badge badge-warn">Einheitenkonflikt</span>'
-                  : '<span class="badge badge-neutral">' + recipe.zutaten.length + ' ' + (recipe.zutaten.length === 1 ? 'Zutat' : 'Zutaten') + '</span>') +
-              '</div>' +
-              (recipe.beschreibung
-                ? '<p class="recipe-desc">' + escapeHtml(recipe.beschreibung) + '</p>'
-                : '') +
-              '<ul class="ingredient-list">' + ingredientsHtml + '</ul>' +
-              renderCalculatedNutritionBoxHtml(nutritionCalc, 'Berechnete Nährwerte (gesamt)') +
-              '<div class="recipe-card-footer">' +
-                '<button type="button" class="btn btn-soft btn-sm" data-action="recipe-quick-plan" data-id="' + escapeHtml(recipe.id) + '">In Wochenplan</button>' +
-                '<div style="display:flex;gap:0.4rem;">' +
-                  '<button type="button" class="btn btn-sm" data-action="recipe-open-edit" data-id="' + escapeHtml(recipe.id) + '">Bearbeiten</button>' +
-                  '<button type="button" class="btn btn-danger-ghost btn-sm" data-action="recipe-delete" data-id="' + escapeHtml(recipe.id) + '">Löschen</button>' +
+            '<article class="card recipe-card' + (isExpanded ? ' is-expanded' : ' is-collapsed') + '">' +
+              '<button type="button" class="recipe-card-toggle" ' +
+                'data-action="recipe-card-toggle" data-id="' + escapeHtml(recipe.id) + '" ' +
+                'aria-expanded="' + (isExpanded ? 'true' : 'false') + '">' +
+                '<div class="recipe-card-toggle-top">' +
+                  '<h3 class="recipe-title">' + escapeHtml(recipe.titel) + '</h3>' +
+                  '<span class="recipe-toggle-right">' +
+                    '<span class="badge badge-neutral">' + distinctCount + ' ' + (distinctCount === 1 ? 'Zutat' : 'Zutaten') + '</span>' +
+                    '<span class="recipe-toggle-chevron" aria-hidden="true">' + (isExpanded ? '▾' : '▸') + '</span>' +
+                  '</span>' +
                 '</div>' +
-              '</div>' +
+                '<div class="recipe-availability-line ' + availabilityClass + '">' +
+                  '<span class="ingredient-status-dot ' +
+                    (availabilityClass === 'is-ok' ? 'dot-ok' : (availabilityClass === 'is-conflict' ? 'dot-conflict' : 'dot-short')) +
+                    '" aria-hidden="true"></span>' +
+                  '<span>' + escapeHtml(availabilityText) + '</span>' +
+                '</div>' +
+              '</button>' +
+              (isExpanded
+                ? '<div class="recipe-card-details">' +
+                    (recipe.beschreibung
+                      ? '<p class="recipe-desc">' + escapeHtml(recipe.beschreibung) + '</p>'
+                      : '') +
+                    '<ul class="ingredient-list">' + ingredientsHtml + '</ul>' +
+                    renderCalculatedNutritionBoxHtml(nutritionCalc, 'Berechnete Nährwerte (gesamt)') +
+                    '<div class="recipe-card-footer">' +
+                      '<button type="button" class="btn btn-soft btn-sm" data-action="recipe-quick-plan" data-id="' + escapeHtml(recipe.id) + '">In Wochenplan</button>' +
+                      '<div style="display:flex;gap:0.4rem;">' +
+                        '<button type="button" class="btn btn-sm" data-action="recipe-open-edit" data-id="' + escapeHtml(recipe.id) + '">Bearbeiten</button>' +
+                        '<button type="button" class="btn btn-danger-ghost btn-sm" data-action="recipe-delete" data-id="' + escapeHtml(recipe.id) + '">Löschen</button>' +
+                      '</div>' +
+                    '</div>' +
+                  '</div>'
+                : '') +
             '</article>'
           );
         }).join('') +
@@ -1570,13 +1648,18 @@
         '<div class="section-header">' +
           '<div>' +
             '<h2 class="section-title">Backup &amp; Lokale Daten</h2>' +
-            '<p class="section-subtitle">Vollständiger JSON-Export und -Import. Alle Daten liegen ausschließlich lokal in deinem Browser.</p>' +
+            '<p class="section-subtitle">Sichere regelmäßig deine lokalen Daten als JSON-Datei oder spiele ein vorhandenes Backup wieder ein.</p>' +
           '</div>' +
+        '</div>' +
+        '<div class="alert alert-warn" role="note">' +
+          '<strong>Wichtiger Hinweis:</strong> Alle deine Daten (Vorräte, Rezepte, Wochenpläne, Einkaufsliste und Ziele) werden ausschließlich lokal in diesem Browser gespeichert. ' +
+          '<strong>Wenn du Cookies bzw. Websitedaten löschst, den Browser wechselst oder das Gerät zurücksetzt, sind alle Daten unwiderruflich weg.</strong> ' +
+          'Erstelle deshalb bitte regelmäßig ein JSON-Backup!' +
         '</div>' +
         '<div class="backup-grid">' +
           '<section class="card card-body">' +
             '<h3 style="margin:0 0 0.35rem;">JSON-Export</h3>' +
-            '<p class="section-subtitle">Exportiert alle Vorräte, Rezepte, historischen &amp; aktuellen Wochenpläne sowie die Einkaufsliste als portable JSON-Datei (Schema v' + C.SCHEMA_VERSION + ').</p>' +
+            '<p class="section-subtitle">Lädt alle Vorräte, Rezepte, historischen &amp; aktuellen Wochenpläne, Einkaufsliste und Ziele als Backup-Datei herunter – ideal als regelmäßige Sicherung oder für den Umzug auf einen anderen Browser bzw. ein anderes Gerät (Schema v' + C.SCHEMA_VERSION + ').</p>' +
             '<div class="stats-grid">' +
               '<div class="stat-box"><div class="stat-value">' + state.vorraete.length + '</div><div class="stat-label">Vorräte</div></div>' +
               '<div class="stat-box"><div class="stat-value">' + state.rezepte.length + '</div><div class="stat-label">Rezepte</div></div>' +
@@ -1587,7 +1670,7 @@
           '</section>' +
           '<section class="card card-body">' +
             '<h3 style="margin:0 0 0.35rem;">JSON-Import</h3>' +
-            '<p class="section-subtitle" style="margin-bottom:0.85rem;">Stellt den Datenbestand aus einer exportierten JSON-Datei wieder her. Vor dem Überschreiben wird die Struktur geprüft und eine Sicherheitsabfrage angezeigt.</p>' +
+            '<p class="section-subtitle" style="margin-bottom:0.85rem;">Stellt deine gesicherten Daten aus einer exportierten JSON-Datei wieder her (z. B. nach einem Browserwechsel oder Datenverlust). Vor dem Überschreiben wird eine Sicherheitsabfrage angezeigt.</p>' +
             importErrorsHtml +
             '<div class="file-input-box">' +
               '<label for="json-import-file" class="form-label" style="margin:0;">Backup-Datei (.json) auswählen:</label>' +
@@ -1596,7 +1679,7 @@
           '</section>' +
           '<section class="card card-body">' +
             '<h3 style="margin:0 0 0.35rem;">Lokaler Speicherstatus</h3>' +
-            '<p class="section-subtitle" style="margin-bottom:0.85rem;">Kein Server, keine Cloud, kein Tracking.</p>' +
+            '<p class="section-subtitle" style="margin-bottom:0.85rem;">Deine Daten verlassen diesen Browser nicht automatisch – beim Löschen von Cookies/Websitedaten oder einem Browserwechsel gehen sie ohne Backup verloren.</p>' +
             '<div style="display:flex;flex-direction:column;gap:0.45rem;font-size:0.9rem;">' +
               '<div><strong>Speicher-Engine:</strong> ' +
                 (storageStatus.mode === 'indexeddb'
@@ -3184,6 +3267,30 @@
         render();
         return;
       }
+      if (action === 'mobile-day-toggle') {
+        const dayKey = target.dataset.day;
+        if (dayKey) {
+          if (uiState.collapsedMobileDays.has(dayKey)) {
+            uiState.collapsedMobileDays.delete(dayKey);
+          } else {
+            uiState.collapsedMobileDays.add(dayKey);
+          }
+          render();
+        }
+        return;
+      }
+      if (action === 'mobile-day-jump') {
+        const dayKey = target.dataset.day;
+        if (dayKey && uiState.collapsedMobileDays.has(dayKey)) {
+          uiState.collapsedMobileDays.delete(dayKey);
+          render();
+          const cardEl = document.getElementById('day-card-' + dayKey);
+          if (cardEl && typeof cardEl.scrollIntoView === 'function') {
+            cardEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }
+        }
+        return;
+      }
       if (action === 'open-slot-picker') {
         openSlotPickerModal(target.dataset.week, target.dataset.day, target.dataset.slot);
         return;
@@ -3309,6 +3416,21 @@
       }
 
       // Rezepte
+      if (action === 'recipe-card-toggle') {
+        const recipeId = target.dataset.id;
+        if (recipeId) {
+          if (uiState.expandedRecipeIds.has(recipeId)) {
+            uiState.expandedRecipeIds.delete(recipeId);
+          } else {
+            uiState.expandedRecipeIds.add(recipeId);
+          }
+          const listContainer = document.getElementById('recipe-list-container');
+          if (listContainer) {
+            listContainer.innerHTML = renderRecipeListHtml(controller.getState());
+          }
+        }
+        return;
+      }
       if (action === 'recipe-open-add') {
         openRecipeFormModal(null);
         return;

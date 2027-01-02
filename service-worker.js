@@ -2,7 +2,7 @@
  * Bei Updates einfach CACHE_VERSION hochzählen (z. B. v1.0.1),
  * damit alte Caches automatisch bereinigt werden.
  */
-const CACHE_VERSION = 'wochenplan-v1.0.0';
+const CACHE_VERSION = 'wochenplan-v1.1.0';
 
 const CORE_ASSETS = [
   './',

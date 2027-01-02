@@ -543,13 +543,18 @@ button {
   font-size: 0.88rem;
 }
 
-/* Mobile Day Jump Bar */
+/* Mobile Day Jump Bar (bleibt beim Scrollen dauerhaft sichtbar) */
 .mobile-day-jump {
   display: none;
+  position: sticky;
+  top: var(--app-header-h, 62px);
+  z-index: 30;
   gap: 0.35rem;
   overflow-x: auto;
-  padding: 0.25rem 0 0.65rem;
-  margin-bottom: 0.35rem;
+  padding: 0.45rem 0.15rem;
+  margin: 0 -0.15rem 0.65rem;
+  background: var(--bg-page);
+  border-bottom: 1px solid var(--border-color);
 }
 
 .day-jump-pill {
@@ -768,20 +773,57 @@ button {
 
 .mobile-day-card {
   overflow: hidden;
+  scroll-margin-top: calc(var(--app-header-h, 62px) + 3.5rem);
 }
 
 .mobile-day-header {
+  width: 100%;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0.65rem 0.95rem;
+  gap: 0.5rem;
+  padding: 0.68rem 0.95rem;
   background: var(--bg-subtle);
+  border: none;
   border-bottom: 1px solid var(--border-color);
   font-weight: 700;
+  text-align: left;
+  transition: background 0.14s ease;
+}
+
+.mobile-day-header:hover {
+  background: var(--bg-hover);
+}
+
+.mobile-day-card.is-collapsed .mobile-day-header {
+  border-bottom: none;
 }
 
 .mobile-day-header.is-today {
   background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.mobile-day-header.is-today:hover {
+  background: #dcece2;
+}
+
+.mobile-day-header-left,
+.mobile-day-header-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.42rem;
+}
+
+.mobile-day-chevron {
+  display: inline-block;
+  width: 0.9rem;
+  text-align: center;
+  font-size: 0.85rem;
+  color: var(--text-muted);
+}
+
+.mobile-day-header.is-today .mobile-day-chevron {
   color: var(--accent);
 }
 
@@ -1024,14 +1066,82 @@ button {
 .recipe-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(330px, 1fr));
+  align-items: start;
   gap: 0.95rem;
 }
 
 .recipe-card {
-  padding: 1rem 1.05rem;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.recipe-card-toggle {
+  width: 100%;
+  padding: 0.95rem 1.05rem;
+  border: none;
+  background: transparent;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 0.38rem;
+  transition: background 0.14s ease;
+}
+
+.recipe-card-toggle:hover {
+  background: var(--bg-subtle);
+}
+
+.recipe-card-toggle-top {
+  width: 100%;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+
+.recipe-toggle-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-shrink: 0;
+}
+
+.recipe-toggle-chevron {
+  display: inline-block;
+  width: 0.9rem;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: 0.88rem;
+}
+
+.recipe-availability-line {
+  display: inline-flex;
+  align-items: center;
+  font-size: 0.84rem;
+  font-weight: 600;
+}
+
+.recipe-availability-line.is-ok {
+  color: var(--accent);
+}
+
+.recipe-availability-line.is-missing {
+  color: var(--danger);
+}
+
+.recipe-availability-line.is-conflict {
+  color: var(--warn);
+}
+
+.recipe-card-details {
+  padding: 0 1.05rem 1rem;
   display: flex;
   flex-direction: column;
   gap: 0.7rem;
+  border-top: 1px solid var(--border-color);
+  padding-top: 0.8rem;
 }
 
 .recipe-card-header {
